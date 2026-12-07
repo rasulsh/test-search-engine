@@ -304,8 +304,8 @@ category and / or tag names:
 At query time `IntentMap::resolve()` finds every key that occurs **whole** in the query (token
 sequences, longest first, never substrings; at most `search.intent_max_terms`, default 4,
 keys apply) and hands the mapped names to the ranker, which treats them as if the shopper had
-typed that category / tag: products whose category is the mapped one (all words of the
-product's category are in the mapped name) get the existing `category_match_boost`, products
+typed that category / tag: products with the mapped category among their categories (all words of
+one of the product's category names are in the mapped name, M50) get the existing `category_match_boost`, products
 whose tags contain the mapped tag phrase get `tag_match_boost` (one-word intent tags count,
 since the shopper never typed them, so the keyword tier has not credited them). There is no
 new ranking stage, knob or maths: like every match boost it applies **after** the relevance
@@ -323,6 +323,34 @@ catalog update (`release.py --intent-map FILE` points at another file). Entries 
 discovered by hand from the zero-result queries (`logs-export.php`, M36); extending
 `pipeline/gen_aliases.py` to propose `intent_map.json` entries from the catalog through its
 LLM pass is a possible later step and is **not** part of M34.
+
+<a id="category-priority"></a>**Category priority (M50).** The owner gives each category a factor on the panel's
+"اولویت دسته‌ها" page (`?p=categories`): games 1.25, gift cards 1.1, everything else 1.0, for example. The page
+lists the bundle's `categories.json` (id, name, product count) and saves `server/storage/category_priority.json`
+(`{"<category id>": factor}`, only factors other than 1.0; 0.5 to 3.0, step 0.05). In a **hybrid** answer the
+Ranker multiplies each candidate's score by its `category_factor`: the **largest** factor among the product's
+category ids (a product in a parent and a child category gets the bigger of the two, never their product; an
+unlisted category counts 1.0, so lowering only the child of an unlisted parent changes nothing — lower both). It
+applies after the relevance floor, next to the entity factor:
+
+    score = relevance × (1 + stock + popularity + brand + category + tag boosts) × entity_factor × category_factor
+
+so it only reorders rows that are already relevant: it never rescues a floor-dropped row, never adds one, and
+an exact-SKU hit stays pinned. Keyword-only answers (VPS down or not configured) are not reordered by it. The
+debug breakdown shows `blend.category_factor` per row and `settings.category_priority` (how many factors are set);
+the panel's tester has a "ضریب دسته" column. `search.category_priority_enabled=0` turns it off. A missing,
+unreadable or invalid file is no factor (the page says so). A save that changes a factor flushes the result
+cache and flags a warm-up (`category_priority`); the result-cache key also carries the file's version (`:p<hash>`),
+so a save is live on the next request even when that flush fails.
+
+**Per-category matching (M50).** A product can be in several categories (usually a parent and a child). Before
+M50 the export joined every name into one text (`A / B`, cut at 255 characters) and the category match boost
+needed every word of that whole text in the query, and an intent-map category matched only a product whose joined
+text equalled it: both missed every multi-category product. Now the bundle stores the ids (`category_ids`) and
+`categories.json` gives each id its name: the boost fires when **one** of the product's categories is fully named
+by the query (or by an intent-map category), and an intent category lists every product that has it among its
+categories (`FIND_IN_SET` on `category_ids`). On a bundle from before M50 the joined text is split on ` / ` for the
+same per-name test.
 
 <a id="off-topic"></a>**Off-topic queries return nothing, on purpose (M43).** The store sells gaming products and
 gaming PCs only, and shoppers sometimes use the box like a web search (effervescent tablets, men's clothing,

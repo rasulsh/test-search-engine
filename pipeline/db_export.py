@@ -50,8 +50,12 @@ from typing import Any, Iterable, Iterator, List, Mapping, Optional, Tuple, Unio
 COLUMNS = (
     "id", "title_fa", "title_en", "desc", "brand", "category",
     "model", "sku", "price", "stock", "url", "image", "popularity",
-    "attributes", "feature", "tags",
+    "attributes", "feature", "tags", "category_ids",
 )
+
+# M50: category names are joined with this (a " / " can be part of a real name) and paired by
+# position with `category_ids`; build.py splits on it. Both lists use the same join and order.
+CATEGORY_SEPARATOR = " | "
 
 # MariaDB enforces max_statement_time; MySQL's max_execution_time errors there.
 SESSION_SETUP = (
@@ -83,6 +87,7 @@ def build_query(prefix: str = "oc_", language_id: int = 2) -> str:
         raise ValueError(f"invalid table prefix: {prefix!r}")
     lang = int(language_id)
     px = prefix
+    sep = CATEGORY_SEPARATOR
     return f"""
 SELECT
     p.product_id                                              AS id,
@@ -91,8 +96,7 @@ SELECT
     COALESCE(d.description, '')                               AS `desc`,
     COALESCE(m.name, '')                                      AS brand,
     COALESCE((
-        SELECT LEFT(GROUP_CONCAT(DISTINCT c.name
-                                 ORDER BY pc.category_id SEPARATOR ' / '), 255)
+        SELECT GROUP_CONCAT(c.name ORDER BY pc.category_id SEPARATOR '{sep}')
         FROM {px}product_to_category pc
         JOIN {px}category_description c
           ON c.category_id = pc.category_id AND c.language_id = {lang}
@@ -118,7 +122,14 @@ SELECT
         FROM {px}product_tag pt
         JOIN {px}tag t ON t.tag_id = pt.tag_id
         WHERE pt.product_id = p.product_id
-    ), '')                                                    AS tags
+    ), '')                                                    AS tags,
+    COALESCE((
+        SELECT GROUP_CONCAT(DISTINCT pc.category_id ORDER BY pc.category_id SEPARATOR ',')
+        FROM {px}product_to_category pc
+        JOIN {px}category_description c
+          ON c.category_id = pc.category_id AND c.language_id = {lang}
+        WHERE pc.product_id = p.product_id
+    ), '')                                                    AS category_ids
 FROM {px}product p
 JOIN {px}product_to_store ps ON ps.product_id = p.product_id AND ps.store_id = 0
 LEFT JOIN {px}product_description d

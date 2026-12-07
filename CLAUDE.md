@@ -507,6 +507,15 @@ wait for review before starting the next.
   up after 30 minutes (`error: redis|lock`). Config `warm.auto` (true), `warm.n` (500). Operations page card + status line. No
   change to cache keys, TTLs, ranking or results. See `docs/DEPLOY.md`.
 
+- **M50 — Category priority + category fixes:** `db_export.py` exports `category_ids` (names joined with ` | ` in the same
+  id order, no 255-character cut); the bundle gains a `category_ids` column (TEXT `category` / `normalized_category`) and
+  `categories.json` (`Categories`, validated by `/reload`: `invalid_categories`). `?p=categories` (`AdminCategories`) edits
+  `storage/category_priority.json` (`CategoryPriority`: lock, version, backups, audit `category_priority_save`); the Ranker
+  multiplies a hybrid score by the largest factor among the product's categories after the floor
+  (`search.category_priority_enabled`, `blend.category_factor` in debug and the tester); a save that changes a factor
+  flushes the result cache and calls `WarmQueue::trigger()` (reason `category_priority`, `AdminOps::refreshResults()`, shared with
+  the VPS reload); the file's version is also in the result-cache key. Category match boost and intent hits now match one of several categories. Contracts unchanged.
+
 **Definition of Done (per PR):** code + tests pass in CI; docs updated;
 KISS respected (no unused abstraction); PR description complete; no secrets or
 data files committed. **A PR that touches config** (adds, removes, renames or re-defaults a

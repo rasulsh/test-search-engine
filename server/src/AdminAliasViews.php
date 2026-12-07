@@ -601,13 +601,17 @@ final class AdminAliasViews
             $hit = $row['keyword_hit'];
             $type = $hit === null ? 'semantic' : (string) $hit['match_type'];
             $coverage = $hit === null ? '—' : self::e(number_format((float) $hit['coverage'], 2, '.', ''));
+            // M50: the category priority factor the blend applied (none without the semantic tier).
+            $factor = isset($row['blend']['category_factor'])
+                ? self::e(number_format((float) $row['blend']['category_factor'], 2, '.', '')) : '—';
             $rows .= '<tr><td class="c">' . AdminViews::num($row['rank']) . '</td><td class="c">'
                 . AdminViews::num($row['product_id']) . '</td><td dir="auto">'
                 . self::e($d['titles'][$row['product_id']] ?? '') . '</td><td class="c">'
-                . self::e($t['match_types'][$type] ?? $type) . '</td><td class="c">' . $coverage . '</td></tr>';
+                . self::e($t['match_types'][$type] ?? $type) . '</td><td class="c">' . $coverage . '</td><td class="c">'
+                . $factor . '</td></tr>';
         }
         if ($rows === '') {
-            $rows = '<tr><td colspan="5">' . self::e($t['no_results']) . '</td></tr>';
+            $rows = '<tr><td colspan="6">' . self::e($t['no_results']) . '</td></tr>';
         }
 
         $other = $show === self::TESTER_SHOW ? self::TESTER_SHOW_MORE : self::TESTER_SHOW;
@@ -618,6 +622,7 @@ final class AdminAliasViews
             . '<thead><tr><th class="c">' . self::e($t['rank']) . '</th><th class="c">' . self::e($t['id'])
             . '</th><th>' . self::e($t['product']) . '</th><th class="c">' . self::e($t['match'])
             . '</th><th class="c">'
-            . self::e($t['coverage']) . '</th></tr></thead><tbody>' . $rows . '</tbody></table></div>' . $toggle;
+            . self::e($t['coverage']) . '</th><th class="c">' . self::e($t['category_factor'])
+            . '</th></tr></thead><tbody>' . $rows . '</tbody></table></div>' . $toggle;
     }
 }

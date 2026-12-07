@@ -26,7 +26,9 @@ python3 pipeline/db_export.py  # writes export.csv
 # Wrote 24701 rows to export.csv
 ```
 
-**Write down the row count it prints** (24701 in this example); step 7 checks against it. Then move `export.csv` to the machine you will upload from (your PC). Details of the export and its query: [PIPELINE.md](PIPELINE.md#exporting-from-opencart-db_exportpy); the surrounding update flow: [DEPLOY.md](DEPLOY.md#every-catalog-update).
+**Write down the row count it prints** (24701 in this example); step 7 checks against it. Since M50 the export also carries
+`category_ids` (the category priority page and the per-category matching need it); an `export.csv` made by an older
+`db_export.py` still builds, but without the category list, so re-export with the current one. Then move `export.csv` to the machine you will upload from (your PC). Details of the export and its query: [PIPELINE.md](PIPELINE.md#exporting-from-opencart-db_exportpy); the surrounding update flow: [DEPLOY.md](DEPLOY.md#every-catalog-update).
 
 ## Step 1 — open Colab
 
@@ -137,5 +139,8 @@ Then confirm the count on both hosts: `GET /health` on cPanel reports `product_c
 - **Session limits.** Free Colab sessions last about 12 hours at most, and a GPU is **not guaranteed**: if step 3 shows no GPU, or Colab says none is available, retry later, or reconnect and try again.
 - **A disconnected session loses everything**: the uploaded file, the installed packages and the outputs. Start again from step 2 and download the outputs (step 9) as soon as the build finishes.
 - **Harmless warning.** A message about `HF_TOKEN` / "unauthenticated requests to the Hugging Face Hub" is harmless; the model downloads without a token.
+- **Category ids (M50).** `release.py` prints a warning when some products' category names do not pair with their
+  `category_ids` (a category name containing ` | `); the build still succeeds and only that category's name may be blank on
+  the panel's category priority page. Rename the category in OpenCart if it matters.
 - **Always check the count twice:** in step 7 before building, and through `/health` after the reload (step 10).
 - **Model, revision and dimension must not drift.** The pipeline's `SEARCH_VPS_MODEL*` and `SEARCH_VPS_POOLING` must match the VPS (contract 2); a build with different values is refused by the VPS `/reload`. Leave the defaults unless you are deliberately changing the model ([INTEGRATION.md](../INTEGRATION.md#changing-the-model)).

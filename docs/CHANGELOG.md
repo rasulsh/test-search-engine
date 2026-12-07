@@ -10,6 +10,24 @@ holds overrides). A **renamed** key keeps working for two releases (its value is
 config doctor / status page warn with the new name. A **removed** key is ignored; the doctor says why and that the
 line can be deleted. `php server/tools/config-check.php` lists all of it.
 
+## M50 — Category priority and category fixes
+
+- **Config changes**: **added** `search.category_priority_enabled` = `true` (editable on the settings page). Nothing
+  removed, renamed or re-defaulted.
+- **Behaviour**: the owner gives each category a priority factor on the new panel page `?p=categories` (0.5 to 3.0,
+  step 0.05; unlisted = 1.0), stored in `server/storage/category_priority.json` (written only by the panel, backed up,
+  one `category_priority_save` audit row per save). In a hybrid answer a candidate's score is multiplied by the
+  largest factor among its categories, after the relevance floor: it reorders, it never adds or rescues a row
+  ([SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#category-priority)). A save or reset that changes a factor flushes the
+  result cache and flags a warm-up with the new reason `category_priority` (through `WarmQueue::trigger()`, so only
+  with `warm.auto` and the cache on; see M49 below); the result-cache key also carries the file's version. Fixed with
+  it: the category match boost and the intent map's category hits now match a product in several categories when
+  **one** of them is named (they used to compare the whole joined list).
+  `db_export.py` exports `category_ids`, no longer cuts the category names at 255 characters, and joins the names
+  with ` | `; the bundle gains a `category_ids` column and `categories.json`.
+- **After deploying**: see [DEPLOY.md](DEPLOY.md#upgrading-to-m50). Re-export, rebuild and reload (no migration).
+  An old bundle keeps working: the page then says there is no category list, and no factor applies.
+
 ## Automatic result-cache warm-up (M49)
 
 - **Config changes**: **added** `warm.auto` = `true` and `warm.n` = `500` (both editable on the settings page; `warm.n` 50 to 1000).

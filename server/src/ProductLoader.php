@@ -44,11 +44,13 @@ final class ProductLoader
             "REPLACE INTO {$this->table}
                 (product_id, title, description, normalized_title, normalized_desc, normalized_specs,
                  normalized_tags, normalized_brand, normalized_category, normalized_collapsed,
-                 brand, category, model, sku, normalized_sku, price, stock, url, image, popularity)
+                 brand, category, model, sku, normalized_sku, price, stock, url, image, popularity,
+                 category_ids)
              VALUES
                 (:product_id, :title, :description, :normalized_title, :normalized_desc, :normalized_specs,
                  :normalized_tags, :normalized_brand, :normalized_category, :normalized_collapsed,
-                 :brand, :category, :model, :sku, :normalized_sku, :price, :stock, :url, :image, :popularity)"
+                 :brand, :category, :model, :sku, :normalized_sku, :price, :stock, :url, :image, :popularity,
+                 :category_ids)"
         );
 
         $count = 0;
@@ -88,6 +90,8 @@ final class ProductLoader
                 'url'              => (string) ($row['url'] ?? ''),
                 'image'            => (string) ($row['image'] ?? ''),
                 'popularity'       => (int) ($row['popularity'] ?? 0),
+                // M50: comma separated category ids, as build.py writes them.
+                'category_ids'     => (string) ($row['category_ids'] ?? ''),
             ]);
             $count++;
         }

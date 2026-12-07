@@ -240,6 +240,27 @@ deny-all `.htaccess` ships. Upgrading from M40, in full:
    search keeps serving exactly the aliases it served before. From then on edit aliases in the panel only; editing
    `pipeline/aliases.json` no longer changes the live search.
 
+<a id="upgrading-to-m50"></a>**Upgrading to M50 (category priority).** No migration and no `config.php` edit
+(`search.category_priority_enabled` defaults to on and is editable on the settings page). Steps:
+1. **Code.** Unzip the new `release.zip` (or copy the changed `server/` files: `public/admin.php`, new
+   `src/Categories.php`, `src/CategoryPriority.php`, `src/AdminCategories.php`, and the changed `src/Ranker.php`,
+   `src/Keyword.php`, `src/SearchController.php`, `src/Reload.php`, `src/ProductLoader.php`, `src/Config.php`,
+   `src/SettingRules.php`, `src/Audit.php`, `src/AdminStrings.php`, `src/AdminViews.php`, `src/AdminAliasViews.php`, `src/AdminOps.php`).
+   Deploy M49 (cache warm-up) first: a category priority save calls its `WarmQueue` and uses its cron job.
+   The new code works with the old bundle: no `category_ids` column and no `categories.json` = no factor, the page says
+   the bundle has no category list, and the category boost splits the old joined names on ` / `.
+2. **Export and rebuild.** Re-export with the new `pipeline/db_export.py` (it adds `category_ids` and no longer cuts the
+   category names at 255 characters), build with `release.py` as for [every catalog update](#every-catalog-update) and
+   reload (`POST /reload?load=1` or the operations page). The bundle's staging table carries the new `category_ids`
+   column and the wider `category` / `normalized_category` (TEXT) from `db/schema.sql`, so the reload swap brings them:
+   no `ALTER`. Reload the VPS vectors from the same export (the passage text is unchanged in content).
+3. **Set the factors.** Open `?p=categories` in the panel (`server/storage/` must be writable, as for aliases and
+   settings). Each save is live on the next request: a save that changes a factor flushes the result cache and flags a
+   warm-up (reason `category_priority`, picked up by the every-minute cron job of
+   [Warming the result cache](#warming-the-result-cache)); the result-cache key also carries the file's version. Check the effect in the tester (column "ضریب دسته") and with `tools/eval/run_eval.php --compare`.
+4. **Rollback.** Return to the previous bundle from the operations page; the priority file is then simply unused (no
+   ids). To drop every factor, press "reset all to 1" or delete `server/storage/category_priority.json`.
+
 **Upgrading to the cache warm-up.** No migration, no config key, no bundle rebuild. Upload `tools/warm-cache.php`, the changed
 `tools/_php-guard.php` (it now also checks the extensions), new `src/CacheWarmer.php` and the changed `src/Cache.php` and
 `src/SearchController.php` (or unzip the new `release.zip`, which carries all of them). `storage/` must be writable (the lock
@@ -700,7 +721,7 @@ If Redis stops, searches carry on uncached (each costs at most `redis.timeout_ms
 
 ### Warming the result cache
 
-A bundle reload, a cache flush (the Operations page or `POST /reload`) and a VPS vector reload all empty or outdate the result
+A bundle reload, a cache flush (the Operations page or `POST /reload`), a VPS vector reload and a category priority save all empty or outdate the result
 cache, so the first shopper to ask each popular query would wait for the full search. `tools/warm-cache.php` asks the most
 searched queries itself and fills the cache first. **There is no manual step**: the panel (and the token-protected
 `POST /reload`) leaves a small flag file, `storage/warm-cache.pending`, and a once-a-minute cron job picks it up. A web request
@@ -719,7 +740,8 @@ waited more than 3 minutes, which means the cron job is not running.
 
 * **What flags a warm-up** (reason in parentheses; each also writes a `warm_requested` audit row, reason only): a successful bundle
   reload through the panel or `POST /reload` (`reload`), a rollback (`rollback`), a panel cache flush (`cache_flush`), a successful VPS
-  vector reload, which now also flushes the result cache first (`vps_reload`), and the "Warm now" button (`manual`). A settings
+  vector reload, which now also flushes the result cache first (`vps_reload`), a category priority save or reset that changes a
+  factor, which also flushes the result cache first (`category_priority`, M50), and the "Warm now" button (`manual`). A settings
   change that needs a flush is flushed from the Operations page, which flags the warm-up. A failed operation flags nothing; a
   flag that cannot be written never fails the operation. Requests are coalesced: while a flag is pending, the first
   `requested_at` stays and the reason is appended (five at most). `warm.auto = false` stops the automatic flags only; the button

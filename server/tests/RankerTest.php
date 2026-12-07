@@ -430,7 +430,8 @@ final class RankerTest extends TestCase
 
         self::assertSame([1, 2], self::ids($out));
         $detail = $out[0]['detail'];
-        self::assertSame(['keyword', 'semantic', 'blended', 'boosts', 'score'], array_keys($detail));
+        self::assertSame(['keyword', 'semantic', 'blended', 'boosts', 'category_factor', 'score'], array_keys($detail));
+        self::assertSame(1.0, $detail['category_factor']); // M50: no priority set
         self::assertSame(['score' => 8.0, 'normalized' => 1.0], $detail['keyword']);
         self::assertSame(['cosine' => 0.5, 'normalized' => 1.0, 'assumed' => false], $detail['semantic']);
         self::assertSame(1.0, $detail['blended']);
@@ -455,7 +456,7 @@ final class RankerTest extends TestCase
                 'keyword_weight' => 0.4, 'semantic_weight' => 0.6, 'min_relevance' => 0.45, 'stock_boost' => 0.1,
                 'popularity_boost' => 0.2, 'brand_match_boost' => 0.15, 'category_match_boost' => 0.1,
                 'tag_match_boost' => 0.05, 'tag_match_min_tokens' => 3, 'tail_cap' => 40,
-                'entity_boost' => 0.0, 'entity_demote' => 0.0,
+                'entity_boost' => 0.0, 'entity_demote' => 0.0, 'category_priority' => 0,
             ],
             $settings
         );

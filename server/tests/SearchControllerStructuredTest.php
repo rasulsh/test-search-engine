@@ -124,7 +124,10 @@ final class SearchControllerStructuredTest extends DatabaseTestCase
             array_keys($first['keyword_hit'])
         );
         self::assertFalse($first['pinned']);
-        self::assertSame(['keyword', 'semantic', 'blended', 'boosts', 'score'], array_keys($first['blend']));
+        self::assertSame(
+            ['keyword', 'semantic', 'blended', 'boosts', 'category_factor', 'score'],
+            array_keys($first['blend'])
+        );
         self::assertSame(['score', 'normalized'], array_keys($first['blend']['keyword']));
         self::assertSame(['cosine', 'normalized', 'assumed'], array_keys($first['blend']['semantic']));
         self::assertSame(

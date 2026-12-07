@@ -127,6 +127,7 @@ The cPanel bundle carries no vectors and no model since M42 (the semantic tier's
 | `search.entity_boost` | 0.15 | M44: a candidate carrying the brand / platform the query names is lifted by this factor (`1 + boost` per dimension), after the floor |
 | `search.entity_demote` | 0.10 | M44: a candidate carrying another brand / platform is lowered by this factor (`1 - demote` per dimension); nothing is removed. Both knobs at `0` (or `entities_enabled=0`) disable the feature, including the loss of the floor exemption |
 | `search.condition_enabled` | 1 | M45: the used / new condition logic ([SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#condition)). Uses `entity_boost` / `entity_demote` and the bundle's `entities.json` `used` list; `0` disables only this logic (brand / platform stay). Without a `used` list in the file it does nothing. Not part of the result-cache key: flush the cache after changing it |
+| `search.category_priority_enabled` | 1 | M50: apply the owner's category priority factors (`server/storage/category_priority.json`, edited on the panel's `?p=categories` page; [SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#category-priority)). `0` ignores the file without deleting it. A save that changes a factor flushes the result cache and flags a warm-up (reason `category_priority`); the result-cache key also carries the file's version while this is on, so flipping the switch needs no flush |
 | `search.latency_budget_ms` | 800 | the documented server-side latency target per request (M43; was 200). **The runtime never enforces it**: nothing is cut or timed out at this number; it is a target for the go-live measurements and a reference value, not a limit. The CI latency guards keep their own fixed 200 ms bar |
 
 ### VPS client (`vps` section)
@@ -159,7 +160,7 @@ queries are then answered from Redis instead of recomputing keyword + VPS + rank
 | `redis.freq_window` | `604800` (7 days) | lifetime of the per-query counter, set once when the counter is created (its first lookup), so counts roll off |
 | `redis.timeout_ms` | `100` | connect + read budget; a slow or dead Redis costs at most this per request and means a cache miss, never an error |
 | `redis.prefix` | `search:cache:` | key prefix; the keyspace `POST /reload` flushes. Give each environment sharing one Redis its own prefix |
-| `warm.auto` | `true` | flag a result-cache warm-up after a bundle reload, a rollback, a panel cache flush and a successful VPS vector reload; `false` stops the automatic flags only, "Warm now" still works. The every-minute cron job does the work ([DEPLOY.md](DEPLOY.md#warming-the-result-cache)) |
+| `warm.auto` | `true` | flag a result-cache warm-up after a bundle reload, a rollback, a panel cache flush, a successful VPS vector reload and a category priority save that changes a factor (M50); `false` stops the automatic flags only, "Warm now" still works. The every-minute cron job does the work ([DEPLOY.md](DEPLOY.md#warming-the-result-cache)) |
 | `warm.n` | `500` | how many top queries a warm-up runs (50 to 1000; the analytics cap is 1000); `--n` on the command line overrides it |
 
 Entries are keyed by the normalized query, the `limit` and whether the semantic tier is configured. Responses

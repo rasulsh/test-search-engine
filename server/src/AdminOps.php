@@ -103,15 +103,35 @@ final class AdminOps
             // New vectors change which products a query returns, so cached answers are outdated: only after a
             // successful reload, flush them (the panel's flush code) and ask for a warm-up.
             if ($answer['ok']) {
-                $flush = $this->purge();
-                $outcome['cache_flushed'] = $flush['ok'];
-                if ($this->warm('vps_reload')) {
+                $refresh = $this->refreshResults('vps_reload');
+                $outcome['cache_flushed'] = $refresh['cache_flushed'] ?? false;
+                if ($refresh['warm_requested']) {
                     $outcome['warm_requested'] = true;
                 }
             }
 
             return $outcome;
         });
+    }
+
+    /**
+     * After something that changes search answers without a bundle reload (new VPS vectors, a category
+     * priority save): flush the result cache (the panel's flush code) and ask the cron job for a warm-up.
+     * Writes no audit row of its own (the caller's row carries the two flags); never throws.
+     *
+     * @return array{cache_flushed?: bool, warm_requested: bool} no `cache_flushed` while the result cache is off
+     */
+    public function refreshResults(string $reason): array
+    {
+        try {
+            $flush = $this->purge();
+        } catch (Throwable $e) {
+            error_log('admin: cache flush after ' . $reason . ' failed: ' . $e->getMessage());
+            $flush = ['ok' => false, 'reason' => 'internal'];
+        }
+        $refresh = ($flush['reason'] ?? null) === 'redis_off' ? [] : ['cache_flushed' => $flush['ok']];
+
+        return $refresh + ['warm_requested' => $this->warm($reason)];
     }
 
     /** @return array<string, mixed> `ok` and `removed`, or `ok` false and a `reason` */

@@ -48,6 +48,12 @@ namespace App;
  * The used / new condition is one more dimension of the same kind (always active when the bundle has condition
  * data), with the same two factors.
  *
+ * Category priority (M50): the owner gives a category a factor in the panel (storage/category_priority.json);
+ * a candidate's score is multiplied by the LARGEST factor among its categories (an unlisted one is 1.0, so a
+ * parent and its child never stack), after the floor like the entity factor: it reorders, never rescues a
+ * dropped row or adds one. The category match boost is judged per category name (a product in several
+ * categories matches when one of them is fully named by the query or the intent map), not on the joined text.
+ *
  * Tail cap (M43): after the sort, every solid row is kept but only the first `tail_cap` of the
  * other rows (semantic-only neighbours and weak keyword hits), so a broad query does not trail
  * off into hundreds of loosely related products. 0 turns the cap off.
@@ -66,6 +72,8 @@ final class Ranker
     private int $tailCap;
     private float $entityBoost;
     private float $entityDemote;
+    /** @var array<int, float> category id => priority factor (M50); empty = feature off */
+    private array $categoryPriority;
 
     public function __construct(
         float $stockBoost = 0.1,
@@ -79,7 +87,8 @@ final class Ranker
         int $tagMatchMinTokens = 2,
         int $tailCap = 0,
         float $entityBoost = 0.0,
-        float $entityDemote = 0.0
+        float $entityDemote = 0.0,
+        array $categoryPriority = []
     ) {
         $this->stockBoost = max(0.0, $stockBoost);
         $this->popularityBoost = max(0.0, $popularityBoost);
@@ -93,6 +102,7 @@ final class Ranker
         $this->tailCap = max(0, $tailCap);
         $this->entityBoost = max(0.0, $entityBoost);
         $this->entityDemote = min(1.0, max(0.0, $entityDemote));
+        $this->categoryPriority = array_map('floatval', $categoryPriority);
     }
 
     /** @return array<string, float|int> the knobs, for the debug breakdown */
@@ -111,6 +121,7 @@ final class Ranker
             'tail_cap'            => $this->tailCap,
             'entity_boost'        => $this->entityBoost,
             'entity_demote'       => $this->entityDemote,
+            'category_priority'   => count($this->categoryPriority),
         ];
     }
 
@@ -118,8 +129,11 @@ final class Ranker
      * @param array<int, float> $keywordScores product_id => keyword score (keyword hits only)
      * @param array<int, float> $cosines       product_id => cosine from the VPS (semantic hits only)
      * @param array<int, array{
-     *     stock: int, popularity: int, brand?: string, category?: string, tags?: string
-     * }> $signals per-id business signals; the optional normalized texts feed the match boosts
+     *     stock: int, popularity: int, brand?: string, category?: string, tags?: string,
+     *     categories?: list<string>, category_ids?: list<int>
+     * }> $signals per-id business signals; the optional normalized texts feed the match boosts:
+     *     `categories` (each category name, M50) when known, else the joined `category` text split on " / ";
+     *     `category_ids` feed the category priority factor
      * @param list<int> $solid keyword ids exempt from the floor
      * @param float $solidCosine cosine assumed for a solid hit the VPS did not return: it is
      *        absent because it scored below the VPS floor / outside its top-K, so at most this
@@ -181,7 +195,13 @@ final class Ranker
             $inStock = ($signals[$id]['stock'] ?? 0) > 0 ? 1.0 : 0.0;
             $popularity = $maxPopularity > 0 ? ($signals[$id]['popularity'] ?? 0) / $maxPopularity : 0.0;
             $brand = $this->wordsInQuery($signals[$id]['brand'] ?? '', $variants);
-            $category = $this->wordsInQuery($signals[$id]['category'] ?? '', $categoryVariants);
+            $category = false;
+            foreach (self::categoryNames($signals[$id] ?? []) as $name) {
+                if ($this->wordsInQuery($name, $categoryVariants)) {
+                    $category = true;
+                    break;
+                }
+            }
             $tag = $this->phraseInTags($signals[$id]['tags'] ?? '', $variants, $intentTags);
             $boosts = [
                 'stock'      => $this->stockBoost * $inStock,
@@ -198,7 +218,8 @@ final class Ranker
                 $demoted += $value < 0 ? 1 : 0;
             }
             $entityFactor = (1.0 + $this->entityBoost * $lifted) * (1.0 - $this->entityDemote * $demoted);
-            $score = $relevance * (1.0 + array_sum($boosts)) * $entityFactor;
+            $categoryFactor = $this->categoryFactor($signals[$id]['category_ids'] ?? []);
+            $score = $relevance * (1.0 + array_sum($boosts)) * $entityFactor * $categoryFactor;
             $row = ['product_id' => $id, 'score' => $score, 'keyword' => isset($keywordScores[$id])];
             if ($explain) {
                 $row['detail'] = [
@@ -214,6 +235,7 @@ final class Ranker
                     ],
                     'blended'   => round($relevance, 4),
                     'boosts'    => array_map(static fn (float $b): float => round($b, 4), $boosts),
+                    'category_factor' => round($categoryFactor, 4),
                     'score'     => round($score, 4),
                 ];
                 if ($active['brand'] || $active['platform'] || ($active['condition'] ?? false)) {
@@ -248,6 +270,44 @@ final class Ranker
         }
 
         return array_slice($rows, 0, max(1, $limit));
+    }
+
+    /**
+     * The largest priority factor among the product's categories; 1.0 when none is listed (M50).
+     *
+     * @param list<int> $ids
+     */
+    private function categoryFactor(array $ids): float
+    {
+        if ($this->categoryPriority === [] || $ids === []) {
+            return 1.0;
+        }
+        $factor = null;
+        foreach ($ids as $id) {
+            $value = $this->categoryPriority[$id] ?? 1.0;
+            $factor = $factor === null ? $value : max($factor, $value);
+        }
+
+        return $factor;
+    }
+
+    /**
+     * The product's normalized category names: the per-category list when the signals carry it, else the
+     * joined text split on " / " (a bundle from before M50 stores the names joined that way).
+     *
+     * @param array<string, mixed> $signal
+     * @return list<string>
+     */
+    private static function categoryNames(array $signal): array
+    {
+        if (($signal['categories'] ?? []) !== []) {
+            return $signal['categories'];
+        }
+
+        return array_values(array_filter(
+            array_map('trim', explode(' / ', (string) ($signal['category'] ?? ''))),
+            static fn (string $name): bool => $name !== ''
+        ));
     }
 
     /**

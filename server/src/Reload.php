@@ -404,6 +404,11 @@ final class Reload
                 throw new ReloadException('invalid_token_df', ['file' => TokenStats::FILE]);
             }
         }
+        // M50: categories.json is optional too (an older bundle has none); a present one must parse.
+        $categoriesPath = $this->incomingDir . '/' . Categories::FILE;
+        if (is_file($categoriesPath) && Categories::parse((string) file_get_contents($categoriesPath)) === null) {
+            throw new ReloadException('invalid_categories', ['file' => Categories::FILE]);
+        }
         $entitiesPath = $this->incomingDir . '/' . QueryEntities::FILE;
         if (
             is_file($entitiesPath)

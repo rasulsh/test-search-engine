@@ -484,6 +484,8 @@ final class Config
             // products and lowers the others, one asking for new (آکبند / sealed) or naming no condition lowers
             // the used ones, with the two factors above. false disables only this condition logic.
             'search.condition_enabled'        => ['bool', true],
+            // M50: the owner's category priority factors (storage/category_priority.json) reorder results.
+            'search.category_priority_enabled' => ['bool', true],
             // A longer query is cut before the spell correction and the VPS call.
             'search.query_max_chars'          => ['int', 100],
             'search.query_max_tokens'         => ['int', 8],

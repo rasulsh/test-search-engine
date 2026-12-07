@@ -1360,21 +1360,30 @@ final class Keyword
      * so the hits count as solid name matches. Not a relevance scan: names are whole categories or
      * whole-word tag phrases, never substrings.
      *
-     * @param list<string> $categories normalized category names
+     * A product in several categories matches when ANY of them is named (M50): by id through the
+     * `category_ids` column when the caller resolved the name (the bundle's categories.json), else by
+     * the name as one of the " / "-joined names of normalized_category (a bundle from before M50).
+     *
+     * @param list<string> $categories normalized category names not resolved to ids
      * @param list<string> $tags normalized tag names
      * @param ?int $limit
+     * @param list<int> $categoryIds category ids (M50)
      * @return list<array{
      *     product_id: int, score: float, match_type: string,
      *     title_match: bool, spec_match: bool, title_all: bool, name_all: bool, facet_all?: bool, coverage: float
      * }>
      */
-    public function intentHits(array $categories, array $tags, ?int $limit = null): array
+    public function intentHits(array $categories, array $tags, ?int $limit = null, array $categoryIds = []): array
     {
         $conditions = [];
         $params = [];
+        foreach ($categoryIds as $id) {
+            $conditions[] = 'FIND_IN_SET(?, category_ids) > 0';
+            $params[] = (string) (int) $id;
+        }
         foreach ($categories as $name) {
-            $conditions[] = 'normalized_category = ?';
-            $params[] = $name;
+            $conditions[] = "CONCAT(' / ', normalized_category, ' / ') LIKE ?";
+            $params[] = '% / ' . $this->escapeLike($name) . ' / %';
         }
         foreach ($tags as $name) {
             $conditions[] = 'normalized_tags REGEXP ?';

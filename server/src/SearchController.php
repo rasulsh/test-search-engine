@@ -57,6 +57,8 @@ final class SearchController
     private int $topIdsLimit;
     private ?VpsClient $vps;
     private ?VpsCallLog $callLog = null;
+    /** The bundle's categories.json (M50): intent category names -> ids for intentHits. */
+    private ?Categories $categories = null;
     private ?Ranker $ranker;
     /** @var null|callable(list<int>): array<int, array{stock: int, popularity: int}> */
     private $signalsProvider;
@@ -131,6 +133,14 @@ final class SearchController
         $this->entities = $entities;
     }
 
+    /** The bundle's categories (M50): an intent category then matches every product in it by id. */
+    public function withCategories(Categories $categories): self
+    {
+        $this->categories = $categories;
+
+        return $this;
+    }
+
     /** Every PHP -> VPS call, and every search that skipped the tier by design, lands in vps_calls. */
     public function withCallLog(VpsCallLog $log): self
     {
@@ -184,44 +194,56 @@ final class SearchController
 
         // The signals provider both fetches business signals and acts as the
         // existence filter (ids it omits are treated as absent from the catalog).
-        // The M21 match texts (normalized brand, category, tags) ride along; a live
-        // table that predates them (42S22) just gets no match boosts.
-        $withTexts = true;
-        $signalsProvider = static function (array $ids) use ($pdo, $productsTable, &$withTexts): array {
+        // The M21 match texts (normalized brand, category, tags) and the M50 category ids ride along;
+        // a live table that predates them (42S22) gets the columns it has (fewer boosts / no priority).
+        $categories = Categories::fromDirectory($config['paths']['data']);
+        $columnSets = [', normalized_brand, normalized_category, normalized_tags, category_ids',
+            ', normalized_brand, normalized_category, normalized_tags', ''];
+        $level = 0;
+        $table = Identifier::quote($productsTable);
+        $signalsProvider = static function (array $ids) use ($pdo, $table, &$level, $columnSets, $categories): array {
             if ($ids === []) {
                 return [];
             }
             $placeholders = implode(',', array_fill(0, count($ids), '?'));
-            $query = static fn (string $columns): string => 'SELECT product_id, stock, popularity, normalized_title'
-                . $columns
-                . ' FROM ' . Identifier::quote($productsTable) . ' WHERE product_id IN (' . $placeholders . ')';
-            try {
-                $texts = ', normalized_brand, normalized_category, normalized_tags';
-                $stmt = $pdo->prepare($query($withTexts ? $texts : ''));
-                $stmt->execute(array_values($ids));
-            } catch (PDOException $e) {
-                if (!$withTexts || $e->getCode() !== '42S22') {
-                    throw $e;
+            while (true) {
+                try {
+                    $stmt = $pdo->prepare('SELECT product_id, stock, popularity, normalized_title'
+                        . $columnSets[$level] . " FROM {$table} WHERE product_id IN ({$placeholders})");
+                    $stmt->execute(array_values($ids));
+                    break;
+                } catch (PDOException $e) {
+                    if ($level >= count($columnSets) - 1 || $e->getCode() !== '42S22') {
+                        throw $e;
+                    }
+                    $level++;
                 }
-                $withTexts = false;
-                $stmt = $pdo->prepare($query(''));
-                $stmt->execute(array_values($ids));
             }
             $signals = [];
             foreach ($stmt as $row) {
-                $signals[(int) $row['product_id']] = [
+                $signal = [
                     'stock'      => (int) $row['stock'],
                     'popularity' => (int) $row['popularity'],
                     'title'      => (string) $row['normalized_title'],
-                ] + ($withTexts ? [
-                    'brand'    => (string) $row['normalized_brand'],
-                    'category' => (string) $row['normalized_category'],
-                    'tags'     => (string) $row['normalized_tags'],
-                ] : []);
+                ];
+                if (isset($row['normalized_category'])) {
+                    $signal += [
+                        'brand'    => (string) $row['normalized_brand'],
+                        'category' => (string) $row['normalized_category'],
+                        'tags'     => (string) $row['normalized_tags'],
+                    ];
+                }
+                if (isset($row['category_ids'])) {
+                    $signal['category_ids'] = Categories::parseIds((string) $row['category_ids']);
+                    $signal['categories'] = $categories->names($signal['category_ids']);
+                }
+                $signals[(int) $row['product_id']] = $signal;
             }
 
             return $signals;
         };
+        $priority = (bool) $search['category_priority_enabled']
+            ? CategoryPriority::fromConfig($config)->runtime() : ['factors' => [], 'version' => ''];
 
         $controller = new self(
             $keyword,
@@ -246,7 +268,8 @@ final class SearchController
                 (int) $search['tag_match_min_tokens'],
                 (int) $search['tail_cap'],
                 $entitiesOn ? (float) $search['entity_boost'] : 0.0,
-                $entitiesOn ? (float) $search['entity_demote'] : 0.0
+                $entitiesOn ? (float) $search['entity_demote'] : 0.0,
+                $priority['factors']
             ),
             $signalsProvider,
             (int) $search['semantic_top_k'],
@@ -256,8 +279,11 @@ final class SearchController
             $record ? ($cache ?? Cache::fromConfig($config)) : null,
             IntentMap::fromDirectory($config['paths']['data']),
             (int) $search['intent_max_terms'],
+            // The result-cache key carries every file a panel save changes, so no entry from before a save is served
+            // even when the flush that follows a category priority save fails.
             $synonyms->version() . ((string) $search['brand_blocklist'] === ''
-                ? '' : ':b' . substr(md5((string) $search['brand_blocklist']), 0, 8)),
+                ? '' : ':b' . substr(md5((string) $search['brand_blocklist']), 0, 8))
+                . ($priority['version'] === '' ? '' : ':p' . $priority['version']),
             (int) $search['query_max_chars'],
             (int) $search['query_max_tokens'],
             (int) $search['result_cap'],
@@ -269,6 +295,8 @@ final class SearchController
                 (bool) $search['condition_enabled']
             ) : null
         );
+
+        $controller->withCategories($categories);
 
         return $record
             ? $controller->withCallLog(new VpsCallLog($pdo, (int) $config['vps']['log_retention_days']))
@@ -440,7 +468,10 @@ final class SearchController
                 $this->intentMaxTerms
             );
             if ($intent['categories'] !== [] || $intent['tags'] !== []) {
-                $results = $this->keyword->intentHits($intent['categories'], $intent['tags'], $limit);
+                // M50: a category the bundle knows is matched by id (any of the product's categories).
+                $known = $this->categories?->idsFor($intent['categories'])
+                    ?? ['ids' => [], 'unknown' => $intent['categories']];
+                $results = $this->keyword->intentHits($known['unknown'], $intent['tags'], $limit, $known['ids']);
             }
         }
         $allTermsHits = $multiTerm && $skuIds === [] && $results !== [] && $this->keyword->requiresAllTerms()

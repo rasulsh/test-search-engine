@@ -60,8 +60,15 @@ _kw_spec.loader.exec_module(_keyword)
 INPUT_COLUMNS = (
     "id", "title_fa", "title_en", "desc", "brand", "category",
     "model", "sku", "price", "stock", "url", "image", "popularity",
-    "attributes", "feature", "tags",
+    "attributes", "feature", "tags", "category_ids",
 )
+
+# M50: db_export.py joins a product's category names with this, in the order of its
+# `category_ids` (pipeline/db_export.py CATEGORY_SEPARATOR). The bundle stores the names joined
+# with CATEGORY_DISPLAY_SEPARATOR, as before M50.
+CATEGORY_SEPARATOR = " | "
+CATEGORY_DISPLAY_SEPARATOR = " / "
+CATEGORIES_FILE = "categories.json"
 
 # GROUP_CONCAT separator of the `attributes` export column (docs/PIPELINE.md, export).
 ATTRIBUTE_SEPARATOR = " | "
@@ -70,7 +77,7 @@ _SERVER_COLUMNS = (
     "product_id", "title", "description", "normalized_title", "normalized_desc",
     "normalized_specs", "normalized_tags", "normalized_brand", "normalized_category",
     "normalized_collapsed", "brand", "category", "model", "sku", "normalized_sku",
-    "price", "stock", "url", "image", "popularity",
+    "price", "stock", "url", "image", "popularity", "category_ids",
 )
 
 # The staging table is created from the live table's definition in the schema,
@@ -323,7 +330,7 @@ def compose_passage(
         product.get("title_en"),
         clean_tags(product.get("tags")),
         product.get("brand"),
-        product.get("category"),
+        category_text(product),
         product.get("model"),
         *(feature_titles(product.get("feature")) or []),
         *(value for _, value in attribute_pairs(product.get("attributes"))),
@@ -367,12 +374,69 @@ def collapsed_identity(title: str, brand: str, tags: str) -> str:
     return " ".join(p for p in parts if p)[:COLLAPSED_MAX_CHARS]
 
 
+def category_ids(product: dict[str, Any]) -> list[int]:
+    """The product's category ids (M50 export column `category_ids`, comma separated); [] for an
+    export without the column."""
+    return [int(part) for part in str(product.get("category_ids") or "").split(",")
+            if part.strip().isdigit()]
+
+
+def category_names(product: dict[str, Any]) -> list[str]:
+    """The product's category names. With `category_ids` the export joined them with
+    CATEGORY_SEPARATOR in id order; without (an export from before M50) the field is one text."""
+    raw = str(product.get("category") or "").strip()
+    if not raw:
+        return []
+    if not category_ids(product):
+        return [raw]
+    return [name.strip() for name in raw.split(CATEGORY_SEPARATOR) if name.strip()]
+
+
+def category_text(product: dict[str, Any]) -> str:
+    """The category names as the bundle stores them (joined by " / ", as before M50)."""
+    return CATEGORY_DISPLAY_SEPARATOR.join(category_names(product))
+
+
+def category_pairs(product: dict[str, Any]) -> list[tuple[int, str]] | None:
+    """(id, name) pairs by position; None when the names do not pair with the ids (a name holding
+    the separator) or the export has no ids."""
+    ids, names = category_ids(product), category_names(product)
+    if not ids or len(ids) != len(names):
+        return None
+    return list(zip(ids, names, strict=True))
+
+
+def build_categories(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """categories.json (M50): every category id of the export with its name and product count,
+    sorted by id. A name comes from a product whose names pair with its ids; an id never paired
+    keeps an empty name (reported on stderr). An export without `category_ids` gives []."""
+    counts: dict[int, int] = {}
+    names: dict[int, str] = {}
+    unpaired = 0
+    for product in products:
+        for cid in dict.fromkeys(category_ids(product)):
+            counts[cid] = counts.get(cid, 0) + 1
+        pairs = category_pairs(product)
+        if pairs is None:
+            unpaired += bool(category_ids(product))
+            continue
+        for cid, name in pairs:
+            names.setdefault(cid, name)
+    if unpaired:
+        print(f"Warning: {unpaired} products have category names that do not pair with their "
+              "category_ids (a name holding the separator?); their names are not used in "
+              f"{CATEGORIES_FILE}.", file=_sys.stderr)
+    return [{"id": cid, "name": names.get(cid, ""), "products": counts[cid]}
+            for cid in sorted(counts)]
+
+
 def to_server_row(product: dict[str, Any], desc_index_chars: int = 0) -> dict[str, Any]:
     title = f"{product.get('title_fa') or ''} {product.get('title_en') or ''}".strip()
     description = str(product.get("desc") or "")
     sku = str(product.get("sku") or "")
     normalized_sku = normalize_sku(sku)
     tags = clean_tags(product.get("tags"))
+    category = category_text(product)
     return {
         "product_id": int(product["id"]),
         "title": title,
@@ -386,14 +450,17 @@ def to_server_row(product: dict[str, Any], desc_index_chars: int = 0) -> dict[st
         # M21: tags, brand and category are searchable fields of their own.
         "normalized_tags": normalize(tags),
         "normalized_brand": normalize(str(product.get("brand") or "")),
-        "normalized_category": normalize(str(product.get("category") or "")),
+        # Each name normalized, joined by " / " (the normalizer keeps the separator).
+        "normalized_category": CATEGORY_DISPLAY_SEPARATOR.join(
+            normalize(name) for name in category_names(product)
+        ),
         "normalized_collapsed": collapsed_identity(
             title, str(product.get("brand") or ""), tags
         ),
         # Cleaned, not normalized: feeds the spellcheck dictionary only (not a column).
         "tags": tags,
         "brand": str(product.get("brand") or ""),
-        "category": str(product.get("category") or ""),
+        "category": category,
         "model": str(product.get("model") or ""),
         "sku": sku,
         "normalized_sku": normalized_sku,
@@ -402,6 +469,8 @@ def to_server_row(product: dict[str, Any], desc_index_chars: int = 0) -> dict[st
         "url": str(product.get("url") or ""),
         "image": str(product.get("image") or ""),
         "popularity": int(product.get("popularity") or 0),
+        # M50: sorted, comma separated, no spaces ("" for an export without the column).
+        "category_ids": ",".join(str(cid) for cid in sorted(set(category_ids(product)))),
     }
 
 
@@ -509,6 +578,11 @@ def build_bundle(
     )
     (out / "keymap.json").write_text(
         json.dumps(_keyword.build_keymap(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    # M50: the categories the panel's category priority page lists (empty without category_ids).
+    (out / CATEGORIES_FILE).write_text(
+        json.dumps(build_categories(products), ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 

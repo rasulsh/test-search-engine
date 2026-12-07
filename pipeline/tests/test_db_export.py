@@ -25,7 +25,13 @@ def test_query_shape_for_this_shop() -> None:
     assert "ps.store_id = 0" in sql and "oc_product_to_store" in sql
     assert "GROUP_CONCAT(DISTINCT t.name SEPARATOR ' ')" in sql
     assert "oc_product_tag" in sql and "oc_tag " in sql
-    assert "LEFT(GROUP_CONCAT(DISTINCT c.name" in sql and "255)" in sql
+    # M50: no 255-character cut; names in id order with the separator build.py splits on, the ids
+    # through the same join so both lists pair by position.
+    assert "LEFT(" not in sql
+    assert "GROUP_CONCAT(c.name ORDER BY pc.category_id SEPARATOR ' | ')" in sql
+    assert "GROUP_CONCAT(DISTINCT pc.category_id ORDER BY pc.category_id SEPARATOR ',')" in sql
+    assert sql.count("JOIN oc_category_description c") == 2
+    assert db_export.CATEGORY_SEPARATOR == build.CATEGORY_SEPARATOR
     assert "COALESCE(p.feature, '') " in sql  # raw, untouched
     # Aliases follow build.py's column order.
     aliases = [part.split("AS ")[-1].strip(" ,`") for part in sql.split("\n") if " AS " in part]
@@ -73,8 +79,9 @@ def _rows() -> list[tuple[Any, ...]]:
     return [
         (1, "گوشی سامسونگ", "Samsung Galaxy", desc, "سامسونگ", "موبایل", "A1", "SKU1",
          "100.0000", 5, "index.php?route=product/product&product_id=1", "a.jpg", 7,
-         "رنگ: مشکی | حافظه: 128", feature, "tag1 tag2"),
-        (2, "x", None, "", "", "", "M", "", "1", 0, "u", "", 0, "", "", ""),
+         "رنگ: مشکی | حافظه: 128", feature, "tag1 tag2", ""),
+        (2, "x", None, "", "", "بازی | بازی / کنسول", "M", "", "1", 0, "u", "", 0, "", "", "",
+         "12,40"),
     ]
 
 
@@ -99,10 +106,13 @@ def test_export_streams_with_session_setup_and_round_trips(
     assert [p["id"] for p in products] == ["1", "2"]
     assert products[0]["feature"] == _rows()[0][14]
     assert products[0]["tags"] == "tag1 tag2" and products[1]["title_en"] == ""
+    # M50: the ids pair with the names by position, even a name holding " / ".
+    assert build.category_pairs(products[1]) == [(12, "بازی"), (40, "بازی / کنسول")]
+    assert build.category_pairs(products[0]) is None
 
 
 def test_write_csv_prints_progress(capsys: pytest.CaptureFixture[str]) -> None:
-    rows = ((i,) + ("",) * 15 for i in range(db_export.PROGRESS_EVERY + 1))
+    rows = ((i,) + ("",) * 16 for i in range(db_export.PROGRESS_EVERY + 1))
     assert db_export.write_csv(rows, io.StringIO()) == db_export.PROGRESS_EVERY + 1
     assert f"{db_export.PROGRESS_EVERY} rows" in capsys.readouterr().out
 

@@ -29,6 +29,7 @@ final class Audit
     public const ALIAS_RESTORE = 'alias_restore';
     public const SETTINGS_SAVE = 'settings_save';
     public const SETTINGS_RESTORE = 'settings_restore';
+    public const CATEGORY_PRIORITY_SAVE = 'category_priority_save';
 
     private string $table;
 

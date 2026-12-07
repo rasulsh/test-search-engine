@@ -65,8 +65,9 @@ plain cPanel hosting (no proxy in front), leave it empty.
 | `ops` | The operations page (M40), below. |
 | `settings` | The settings page (M46), below: view and change the server configuration. |
 | `aliases` | The alias manager (M41), below. |
+| `categories` | Category priority (M50, "اولویت دسته‌ها"), [below](#category-priority-page-m50). |
 | `synonyms` | Read-only `synonyms.json`; "which groups hold term X" across alias and synonym groups with the merged result; "copy to aliases". Hand edits of `synonyms.json` are lost on the next build; to drop a bad generated group, put a term of it in `search.synonym_blocklist` in `config.php` (owner aliases are never filtered). |
-| `tester` | A search without a log row and without the result cache: tier, did-you-mean, the top 10 titles (or 50, link under the table) with match type. Ranked at the storefront's depth (`GoldenEval::STOREFRONT_DEPTH`, 300) and cut afterwards, so the order is the one shoppers see ([EVALUATION.md](EVALUATION.md#depth-vs-k)). |
+| `tester` | A search without a log row and without the result cache: tier, did-you-mean, the top 10 titles (or 50, link under the table) with match type and the category priority factor the blend applied (M50; `—` without the semantic tier). Ranked at the storefront's depth (`GoldenEval::STOREFRONT_DEPTH`, 300) and cut afterwards, so the order is the one shoppers see ([EVALUATION.md](EVALUATION.md#depth-vs-k)). |
 | `analytics` | The M35/M38 dashboard. It counts a row as a search only when it is not a repeat submit, is page 1, is not a `source = 'filter'` reload and not part of a burst; the tile "requests logged / counted as searches" shows how many rows were left out (the logs page still lists them all). `?p=analytics&format=json` is the same JSON as before (byte-identical, covered by `AnalyticsJsonCompatTest`), now needing a session: 401 `{"error":"unauthorized"}` without one. |
 | `vps` | The VPS page ([below](#vps-page)): every PHP -> VPS call with its outcome and timings. |
 | `logs` | Recent / zero-result / slowest `search_logs` rows, paginated. |
@@ -196,6 +197,35 @@ JSON with the same checks, plus a download).
   is overwritten. Saves are audited (`alias_save`, `alias_restore`: counts and the first changed terms, never the file).
 - Live at once: the next search reads the file; the result-cache key includes its version.
 
+## Category priority page (M50)
+
+`?p=categories` lists the live bundle's `categories.json` (id, name, product count) with one factor per category
+(0.5 to 3.0, step 0.05; empty or 1 = no effect), a text filter over name and id, an "only categories with a factor"
+switch, **save** and **reset all to 1** (asks first). Persian digits and the Persian decimal separator are accepted.
+Every POST carries the CSRF token and goes through the panel's login and session rules like the other pages; a save
+writes `server/storage/category_priority.json` (only factors other than 1; `{"<category id>": factor}`) through a
+lock, a version check (a form loaded before someone else's save is refused as stale), a timestamped backup under
+`storage/backups/` (the newest `admin.settings_backups` stay) and an atomic rename, and one `category_priority_save`
+audit row (how many categories changed, the first 30 ids, how many carry a factor, whether it was a reset, and the
+flush / warm-up outcome below). An
+invalid factor saves nothing and shows the form again with the field marked; an id the bundle does not list is
+refused (400). A factor stored for a category the current bundle no longer lists is kept by a save (the category may
+come back) and cleared by the reset.
+
+Effect: from the next search, in hybrid answers only (see [SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#category-priority)).
+A save or reset that changes a factor then flushes the result cache (the operations page's flush, by key prefix only)
+and flags a warm-up with reason `category_priority` (`WarmQueue::trigger()`: only with `warm.auto` and the result cache
+on; one `warm_requested` audit row); the message after the save says whether the flush worked and whether the warm-up
+was scheduled. A save that changes nothing leaves the cache alone. A failed flush never fails the save: the result-cache
+key also carries the file's version, so an entry written before the save is never served. `search.category_priority_enabled` (settings
+page) switches the factors off without deleting the file. Without `categories.json` in the bundle (built before M50)
+the page says so and nothing applies; a missing or corrupt priority file is "no factor" and the page reports it.
+Recovery: delete `storage/category_priority.json` (or copy a backup over it).
+
+| Category priority (light) | Category priority (dark) |
+| --- | --- |
+| ![categories light](img/admin/categories-light.png) | ![categories dark](img/admin/categories-dark.png) |
+
 ## Settings page (M46)
 
 `?p=settings` shows every tunable of the server configuration and changes the ones that are safe to change from a
@@ -315,6 +345,7 @@ start with the same card size.
 | `src/WarmQueue.php` | the warm-up flag (`storage/warm-cache.pending`), status file and lock the cron job and the panel share (M49) |
 | `src/VpsCallLog.php`, `VpsCallReport.php` | the `vps_calls` writer (never throws, purges) and the page's read-only queries and CSV rows |
 | `src/AdminVps.php`, `AdminVpsViews.php` | "Probe now" and the VPS page's HTML (inline SVG strips, no script) |
+| `src/AdminCategories.php`, `CategoryPriority.php`, `Categories.php` | the category priority page (save / reset, audit, HTML), its versioned file with backups, the bundle's `categories.json` (M50) |
 | `src/AdminStrings.php` | **every Persian string and help text**; edit wording here only |
 
 Theme: follows the system until the toggle is used; the choice is stored in `localStorage` (`admin-theme`, guarded

@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 use App\AdminAuth;
 use App\AdminAliases;
+use App\AdminCategories;
 use App\AdminAliasViews;
 use App\AdminOps;
 use App\AdminOpsViews;
@@ -102,7 +103,8 @@ try {
     $auth->start($mount);
 
     $pages = [
-        'status', 'ops', 'settings', 'aliases', 'synonyms', 'tester', 'analytics', 'vps', 'logs', 'audit', 'help',
+        'status', 'ops', 'settings', 'aliases', 'categories', 'synonyms', 'tester', 'analytics', 'vps', 'logs',
+        'audit', 'help',
     ];
     $page = (string) ($_GET['p'] ?? 'status');
     $json = $page === 'analytics' && ($_GET['format'] ?? '') === 'json';
@@ -173,7 +175,7 @@ try {
         $redirect('p=status');
         return;
     }
-    $writable = ['ops', 'aliases', 'settings', 'vps'];
+    $writable = ['ops', 'aliases', 'settings', 'vps', 'categories'];
     if (!in_array($page, $pages, true) || ($method !== 'GET' && !in_array($page, $writable, true))) {
         $unknown = !in_array($page, $pages, true);
         $refuse($unknown ? 404 : 405, $fa['errors'][$unknown ? 'not_found' : 'method']);
@@ -181,7 +183,21 @@ try {
     }
     $aliasPost = null;
     $settingsPost = null;
-    if ($method === 'POST' && $page === 'aliases') {
+    $categoriesPost = null;
+    if ($method === 'POST' && $page === 'categories') {
+        // A save that changes a factor flushes the result cache and flags a warm-up (reason category_priority).
+        $categoryOps = new AdminCategories($config, $audit, $ip, null, null, new AdminOps($config, $pdo, $audit, $ip));
+        $categoriesPost = $categoryOps->save($_POST);
+        if ($categoriesPost['status'] === 'rejected') {
+            $refuse(400, $fa['categories']['status']['rejected']);
+            return;
+        }
+        if (in_array($categoriesPost['status'], ['saved', 'reset'], true)) {
+            $redirect(AdminCategories::redirectQuery($categoriesPost));
+            return;
+        }
+        // Not saved: the page again, with what was typed.
+    } elseif ($method === 'POST' && $page === 'aliases') {
         $aliasOps = new AdminAliases($config, $pdo, $audit, $ip);
         $action = (string) ($_POST['action'] ?? '');
         $mode = ['alias_save' => 'group', 'alias_delete' => 'delete', 'alias_raw' => 'raw'][$action] ?? null;
@@ -377,6 +393,18 @@ try {
                 }
             }
             $body = AdminAliasViews::aliases($data);
+            break;
+        case 'categories':
+            $categoryOps ??= new AdminCategories($config, $audit, $ip);
+            $body = AdminCategories::page([
+                'csrf' => $csrf, 'enabled' => (bool) $config['search']['category_priority_enabled'],
+                'writable' => $categoryOps->store()->writable(),
+                'saved' => in_array($_GET['saved'] ?? '', ['saved', 'reset'], true) ? $_GET['saved'] : '',
+                'refresh' => (isset($_GET['flushed']) ? ['cache_flushed' => $_GET['flushed'] === '1'] : [])
+                    + ['warm_requested' => ($_GET['warm'] ?? '') === '1'],
+                'result' => $categoriesPost, 'state' => $categoryOps->store()->read(),
+                'categories' => $categoryOps->categories()->all(),
+            ]);
             break;
         case 'synonyms':
             $path = $config['paths']['data'] . '/' . Synonyms::SYNONYMS_FILE;

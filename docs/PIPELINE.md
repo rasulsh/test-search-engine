@@ -22,6 +22,7 @@ Provide a `.sql` (INSERT statements) or `.csv` with these columns:
 | `attributes` | optional; `name: value` pairs joined with ` \| ` (the export's `GROUP_CONCAT`), see [Specs](#specs-field) |
 | `feature` | optional; `oc_product.feature` exactly as stored (PHP `serialize()` output), see [Specs](#specs-field) |
 | `tags` | optional; the product's `oc_tag.name` values (via `oc_product_tag`) joined with a space, see [Tags, brand and category](#tags-brand-category) |
+| `category_ids` | optional (M50); the product's category ids, comma separated, in id order. When present, `category` holds the names in the same order joined with ` \| `, so the two pair by position ([Category ids](#category-ids)) |
 
 Deriving it from **OpenCart 2.0.3.1** is step 1 of the
 [catalog update](DEPLOY.md#every-catalog-update); the export tool and query are
@@ -36,12 +37,23 @@ swap with no manual `ALTER`; then its rows, normalized columns from the canonica
 split into statements of at most `SEARCH_LOAD_MAX_STATEMENT_BYTES`, 1 MB by
 default, so each fits a shared host's `max_allowed_packet`),
 `synonyms.json` (no `aliases.json` since M41: the owner's [aliases](SEARCH-BEHAVIOR.md#aliases) live on the server, [panel-edited](ADMIN.md#alias-manager-m41)), `intent_map.json` (the owner's [intent map](SEARCH-BEHAVIOR.md#intent-map), keys checked
-to be normalized), `spellcheck.txt`, `keymap.json`, `token_df.json` and `entities.json` (M44, below), and `meta.json`
+to be normalized), `spellcheck.txt`, `keymap.json`, `token_df.json` and `entities.json` (M44, below), `categories.json`
+(M50, [below](#category-ids)), and `meta.json`
 (`{normalization_version, count, built_at, token_df_version, entities_version}`). The bundle has carried no vectors
 since M42 (nothing on cPanel read them since M18), so building it runs no
 embedder; the semantic vectors are the separate `--vps-out` artifact below.
 M21 added the `normalized_tags`, `normalized_brand` and `normalized_category`
 columns to `products.load.sql`.
+
+<a id="category-ids"></a>**Category ids (M50).** With the export's `category_ids` column, the load file's `category_ids`
+column holds the product's ids (`"12,40"`, sorted) and `category` / `normalized_category` hold the names joined with
+` / ` as before (now TEXT columns: nothing is cut at 255 characters any more). `categories.json` lists every id of the
+export: `[{"id": 12, "name": "...", "products": 3120}, ...]` (sorted by id; the name comes from a product whose names
+pair with its ids, and a category name holding ` | ` does not pair: the build warns and leaves that id's name empty if
+no other product names it). The panel's category priority page lists this file, and the server uses it for the
+per-category match ([SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#category-priority)). An export without `category_ids`
+builds as before: an empty column and `categories.json` = `[]`. `/reload` accepts a bundle without the file and
+rejects one that does not parse (`invalid_categories`).
 
 **Query-understanding files (M44).** `token_df.json` is `{"version": 1, "n": <products>, "df": {token: products}}`:
 for every token of the normalized titles and tags that occurs in at least two products, the number of products holding
@@ -200,10 +212,10 @@ of a multi-word tag); the export's `DISTINCT` already removes repeated names.
 
 Needs a rebuild + reload (new columns and index); until then the live table has
 none of them and `/search` runs as before (the keyword tier and the signals
-query fall back on the missing columns). Brand and category match their whole
-exported name, so a category exported as "A / B" (several categories joined)
-matches only when all its words are in the query. All weights are starting
-points that need tuning on the real catalog.
+query fall back on the missing columns). Brand matches its whole exported name;
+since M50 a category matches per category name (one of the product's categories
+fully named by the query is enough; before, "A / B" needed every word of both).
+All weights are starting points that need tuning on the real catalog.
 
 **Description index cap and gate (M11).** Only the first
 `SEARCH_DESC_INDEX_CHARS` (default 800 since M15, 400 before; or
@@ -271,8 +283,7 @@ SELECT
     COALESCE(d.description, '')                               AS `desc`,
     COALESCE(m.name, '')                                      AS brand,
     COALESCE((
-        SELECT LEFT(GROUP_CONCAT(DISTINCT c.name
-                                 ORDER BY pc.category_id SEPARATOR ' / '), 255)
+        SELECT GROUP_CONCAT(c.name ORDER BY pc.category_id SEPARATOR ' | ')
         FROM oc_product_to_category pc
         JOIN oc_category_description c
           ON c.category_id = pc.category_id AND c.language_id = @fa
@@ -298,7 +309,14 @@ SELECT
         FROM oc_product_tag pt
         JOIN oc_tag t ON t.tag_id = pt.tag_id
         WHERE pt.product_id = p.product_id
-    ), '')                                                    AS tags
+    ), '')                                                    AS tags,
+    COALESCE((
+        SELECT GROUP_CONCAT(DISTINCT pc.category_id ORDER BY pc.category_id SEPARATOR ',')
+        FROM oc_product_to_category pc
+        JOIN oc_category_description c
+          ON c.category_id = pc.category_id AND c.language_id = @fa
+        WHERE pc.product_id = p.product_id
+    ), '')                                                    AS category_ids
 FROM oc_product p
 JOIN oc_product_to_store ps ON ps.product_id = p.product_id AND ps.store_id = 0
 LEFT JOIN oc_product_description d
@@ -321,8 +339,10 @@ Notes on the query:
   have no SKU match. See [SKU search](SEARCH-BEHAVIOR.md#sku-search).
 - `title_en` is `meta_title` (this shop's secondary name) and `desc`,
   `category` and `attributes` are Persian only; there is no English language row.
-  `category` is every category the product is in, capped at 255 characters to fit
-  the `products.category` column.
+  `category` is every category the product is in, in id order, joined with ` | `
+  (M50: no longer cut at 255 characters), and `category_ids` their ids in the same
+  order through the same join, so a category without a Persian name is in neither
+  list and the two always pair by position.
 - `COALESCE` keeps NULLs out of the export. phpMyAdmin writes a SQL NULL as the
   literal text `NULL` in CSV, which would otherwise be indexed as a word.
 - `popularity` uses `viewed`. Replace it with a sales count if you have a

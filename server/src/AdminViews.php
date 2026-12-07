@@ -304,6 +304,23 @@ final class AdminViews
             return '<bdi dir="auto">' . self::e($summary) . '</bdi>';
         }
 
+        if ($action === Audit::CATEGORY_PRIORITY_SAVE) {
+            $ids = implode(AdminStrings::fa()['ui']['list_sep'], array_map('strval', (array) ($detail['ids'] ?? [])));
+            $total = (int) ($detail['total'] ?? 0);
+            $more = $total - count((array) ($detail['ids'] ?? []));
+            $summary = !empty($detail['reset'])
+                ? AdminStrings::fill($t['category_priority_reset'], self::num($total))
+                : AdminStrings::fill(
+                    $t['category_priority_save'],
+                    self::num($total),
+                    ($ids === '' ? '-' : $ids) . ($more > 0 ? ' (+' . self::num($more) . ')' : ''),
+                    self::num((int) ($detail['listed'] ?? 0))
+                );
+            $summary .= AdminCategories::refreshText($detail);
+
+            return '<bdi dir="auto">' . self::e($summary) . '</bdi>';
+        }
+
         return '<bdi dir="auto">' . self::e($raw) . '</bdi>';
     }
 

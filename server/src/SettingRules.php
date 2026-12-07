@@ -88,6 +88,7 @@ final class SettingRules
             // Ranker clamps the demotion to 0..1
             'search.entity_demote'            => ['min' => 0, 'max' => 1, 'step' => 0.01, 'unit' => 'ratio'],
             'search.condition_enabled'        => [],
+            'search.category_priority_enabled' => [],
             'search.query_max_chars'          => $count(1, 1000, 'chars'),
             'search.query_max_tokens'         => $count(1, 100),
             'search.result_cap'               => $count(0, 100000),

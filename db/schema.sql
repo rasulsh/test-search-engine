@@ -28,14 +28,16 @@ CREATE TABLE IF NOT EXISTS products (
     -- below the title; brand and category are weighted below tags (config).
     normalized_tags     TEXT         NOT NULL DEFAULT (''),
     normalized_brand    VARCHAR(255) NOT NULL DEFAULT '',
-    normalized_category VARCHAR(255) NOT NULL DEFAULT '',
+    -- M50: every category name of the product, each normalized, joined by " / "
+    -- (TEXT: the export no longer cuts the list at 255 characters).
+    normalized_category TEXT         NOT NULL DEFAULT (''),
     -- M23: Normalizer::collapse of the identity fields (title, brand, tags, space-
     -- separated, cut to 700 characters), so "farcry" meets "Far Cry 5" and
     -- "far cry" meets "FarCry". Only substring-scanned (LIKE), via the covering
     -- index below; 700 characters keeps that index under InnoDB's 3072-byte key limit.
     normalized_collapsed VARCHAR(700) NOT NULL DEFAULT '',
     brand            VARCHAR(255)    NOT NULL DEFAULT '',
-    category         VARCHAR(255)    NOT NULL DEFAULT '',
+    category         TEXT            NOT NULL DEFAULT (''),
     model            VARCHAR(255)    NOT NULL DEFAULT '',
     sku              VARCHAR(64)     NOT NULL DEFAULT '',
     -- Normalizer::normalizeSku(sku): exact/prefix SKU lookups ranked first.
@@ -45,6 +47,9 @@ CREATE TABLE IF NOT EXISTS products (
     url              VARCHAR(1024)   NOT NULL DEFAULT '',
     image            VARCHAR(1024)   NOT NULL DEFAULT '',
     popularity       INT UNSIGNED    NOT NULL DEFAULT 0,
+    -- M50: the product's category ids, sorted, comma separated ("12,40"); matched
+    -- with FIND_IN_SET. Empty for a bundle built from an export without them.
+    category_ids     VARCHAR(1024)   NOT NULL DEFAULT '',
     PRIMARY KEY (product_id),
     KEY idx_model (model),
     KEY idx_normalized_sku (normalized_sku),

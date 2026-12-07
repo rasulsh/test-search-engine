@@ -349,6 +349,12 @@ final class SettingsValidator
         if ((float) $v['search.keyword_weight'] <= 0.0 && (float) $v['search.semantic_weight'] <= 0.0) {
             $rule('weights_zero', ['search.keyword_weight', 'search.semantic_weight']);
         }
+        // M51: a hint is a guessed shopper word, never a product name: it must weigh less than a tag.
+        if ((float) $v['search.hint_weight'] >= (float) $v['search.tag_weight']) {
+            $rule('hint_over_tag', ['search.hint_weight', 'search.tag_weight'], [
+                (string) $v['search.hint_weight'], (string) $v['search.tag_weight'],
+            ]);
+        }
         if ((int) $v['redis.ttl_zero'] > (int) $v['redis.ttl']) {
             $rule('ttl_zero_over_ttl', ['redis.ttl_zero', 'redis.ttl'], [
                 (string) $v['redis.ttl_zero'], (string) $v['redis.ttl'],

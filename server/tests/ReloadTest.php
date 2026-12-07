@@ -339,6 +339,8 @@ final class ReloadTest extends DatabaseTestCase
     {
         yield 'intent map entry not an object' => [\App\IntentMap::FILE, '{"a": ["x"]}', 'invalid_intent_map'];
         yield 'intent map unknown field' => [\App\IntentMap::FILE, '{"a": {"colour": ["x"]}}', 'invalid_intent_map'];
+        $intent = \App\IntentMap::FILE;
+        yield 'intent map id not a number' => [$intent, '{"a": {"category_ids": ["7"]}}', 'invalid_intent_map'];
         // M50: categories.json is optional, but a present one must parse.
         yield 'categories not a list' => [\App\Categories::FILE, '{"id": 1}', 'invalid_categories'];
         yield 'categories duplicate id' => [

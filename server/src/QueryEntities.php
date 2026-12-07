@@ -447,21 +447,30 @@ final class QueryEntities
      */
     public static function reorder(array $ids, array $entity): array
     {
-        $rank = static function (int $id) use ($entity): int {
-            $positive = 0;
-            $negative = 0;
-            foreach (['brand', 'platform', 'condition'] as $dimension) {
-                $value = ($entity['active'][$dimension] ?? false) ? ($entity['status'][$id][$dimension] ?? 0) : 0;
-                $positive += $value > 0 ? 1 : 0;
-                $negative += $value < 0 ? 1 : 0;
-            }
-
-            return $negative > 0 ? 1 : ($positive > 0 ? -1 : 0);
-        };
         $order = array_flip($ids);
-        usort($ids, static fn (int $a, int $b): int => [$rank($a), $order[$a]] <=> [$rank($b), $order[$b]]);
+        usort($ids, static fn (int $a, int $b): int =>
+            [self::rank($a, $entity), $order[$a]] <=> [self::rank($b, $entity), $order[$b]]);
 
         return $ids;
+    }
+
+    /**
+     * A product's group in {@see reorder()}: -1 carries what the query names (and nothing against it), 1 carries
+     * something against it, 0 neither.
+     *
+     * @param array<string, mixed> $entity statuses()
+     */
+    public static function rank(int $id, array $entity): int
+    {
+        $positive = 0;
+        $negative = 0;
+        foreach (['brand', 'platform', 'condition'] as $dimension) {
+            $value = ($entity['active'][$dimension] ?? false) ? ($entity['status'][$id][$dimension] ?? 0) : 0;
+            $positive += $value > 0 ? 1 : 0;
+            $negative += $value < 0 ? 1 : 0;
+        }
+
+        return $negative > 0 ? 1 : ($positive > 0 ? -1 : 0);
     }
 
     /**

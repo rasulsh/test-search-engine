@@ -142,7 +142,7 @@ def test_bundle_carries_specs_and_reports_malformed_features(
     fulltext = (
         "FULLTEXT KEY ft_normalized (\n"
         "        normalized_title, normalized_tags, normalized_brand, normalized_category,\n"
-        "        normalized_specs, normalized_desc\n    )"
+        "        normalized_specs, normalized_hints, normalized_desc\n    )"
     )
     assert fulltext in load_sql
     assert "'" + rows[2005]["normalized_specs"] + "'" in load_sql

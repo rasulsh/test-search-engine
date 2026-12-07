@@ -155,9 +155,10 @@ def load_aliases(path: str | Path) -> list[list[str]]:
     return groups
 
 
-def load_intent_map(path: str | Path) -> dict[str, dict[str, list[str]]]:
+def load_intent_map(path: str | Path) -> dict[str, dict[str, list[Any]]]:
     """Read the shop owner's intent map (docs/SEARCH-BEHAVIOR.md, intent map): a
-    JSON object from an intent term or phrase to {"category": [...], "tags": [...]}.
+    JSON object from an intent term or phrase to {"category_ids": [...] (M51),
+    "category": [...], "tags": [...]}.
     A missing file means no intents. Keys must already be in normalized form (the
     server looks them up in the normalized query, so a raw key would never match
     and the entry would silently do nothing): a key that changes under
@@ -173,16 +174,26 @@ def load_intent_map(path: str | Path) -> dict[str, dict[str, list[str]]]:
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected an object of intent terms")
 
-    intents: dict[str, dict[str, list[str]]] = {}
+    intents: dict[str, dict[str, list[Any]]] = {}
+    fields = {"category_ids", "category", "tags"}
     for key, entry in data.items():
         canonical = " ".join(tokenize(normalize(key)))
         if not canonical or key != canonical:
             raise ValueError(
                 f"{path}: key {key!r} is not in normalized form (use {canonical!r})"
             )
-        if not isinstance(entry, dict) or not set(entry) <= {"category", "tags"} or not entry:
-            raise ValueError(f"{path}: {key!r} must be an object with category and/or tags")
-        resolved: dict[str, list[str]] = {}
+        if not isinstance(entry, dict) or not set(entry) <= fields or not entry:
+            raise ValueError(
+                f"{path}: {key!r} must be an object with category_ids, category and/or tags"
+            )
+        resolved: dict[str, list[Any]] = {}
+        ids = entry.get("category_ids", [])
+        if not isinstance(ids, list) or not all(
+            isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in ids
+        ):
+            raise ValueError(f"{path}: {key!r}.category_ids must be a list of positive integers")
+        if ids:
+            resolved["category_ids"] = list(dict.fromkeys(ids))
         for field in ("category", "tags"):
             values = entry.get(field, [])
             if not isinstance(values, list) or not all(isinstance(v, str) for v in values):

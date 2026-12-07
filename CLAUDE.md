@@ -91,6 +91,8 @@ abstraction layers.
 │   ├── normalize.py              # Persian normalization (canonical rules)
 │   ├── embed.py                  # loads model, embeds products (GPU or mock)
 │   ├── keyword.py                # builds synonyms + spellcheck dict from catalog
+│   ├── enrich.py                 # LLM shopper keywords per product -> cache -> build --enrich (M51)
+│   ├── gen_intents.py            # LLM intent-map candidates for the panel's import box (M51)
 │   ├── config.py
 │   ├── requirements.txt
 │   └── tests/
@@ -116,7 +118,9 @@ abstraction layers.
 │   │   ├── Cache.php              # optional Redis result cache for /search (M26)
 │   │   ├── RedisClient.php        # minimal in-repo RESP client for Cache (no Composer package)
 │   │   ├── Ranker.php             # hybrid merge + business ranking
-│   │   ├── IntentMap.php          # intent word -> category / tag names for the boosts (M34)
+│   │   ├── IntentMap.php          # intent word -> category ids / names / tags, bundle + panel file (M34, M51)
+│   │   ├── IntentStore.php        # storage/intent_map.json: lock, version, backups (M51)
+│   │   ├── AdminIntents.php / AdminIntentsViews.php  # the intent map page ?p=intents (M51)
 │   │   ├── QueryPrep.php          # entity decode, query cap, SQL-probe refusal (M37)
 │   │   ├── Events.php             # search_events writer for events.php (M37)
 │   │   ├── Logger.php             # search logs (incl. did_you_mean, tier; v2 columns, M37)
@@ -515,6 +519,20 @@ wait for review before starting the next.
   (`search.category_priority_enabled`, `blend.category_factor` in debug and the tester); a save that changes a factor
   flushes the result cache and calls `WarmQueue::trigger()` (reason `category_priority`, `AdminOps::refreshResults()`, shared with
   the VPS reload); the file's version is also in the result-cache key. Category match boost and intent hits now match one of several categories. Contracts unchanged.
+
+- **M51 — Panel intent map, intent fill, product enrichment:** `?p=intents` (`AdminIntents`, `AdminIntentsViews`) edits
+  `storage/intent_map.json` (`IntentStore`: lock, version, backups, audit `intent_map_save`), merged over the bundle's
+  `intent_map.json` per key (`IntentMap::fromDirectory(data, panelFile)`); entries take `category_ids` (picked from
+  `categories.json`), names still accepted; tags must exist in the live table; a test button and an "Import candidates"
+  box (preview, per-entry accept). The intent map applies to every query; `search.intent_fill_min_results` (5, 0 = off)
+  appends the intent's products after the ranked rows when the answer is short (order: category priority, stock,
+  popularity; debug `tier: intent`, `search_logs.intent_filled` via `db/migrations/2026-12-07_search_logs_intent_filled.sql`).
+  The M50 category priority also reorders keyword-only answers (within a match band and entity group). `pipeline/gen_intents.py`
+  (candidates, only given ids / tags) and `pipeline/enrich.py` (`enrich_prompt.txt`, cache per product + sha1, written after
+  every batch, stdlib only); `build.py` / `release.py --enrich CACHE` fill `normalized_hints` (FULLTEXT, `search.hint_weight` 4,
+  `search.hint_blocklist`) and the VPS passage. Intent / hint-blocklist / fill saves go through `AdminOps::refreshResults()`
+  (reasons `intent_map`, `hint_blocklist`, `settings`); the intent file's version and the blocklist are in the result-cache key.
+  Contracts unchanged (no normalization rule, model or meta change).
 
 **Definition of Done (per PR):** code + tests pass in CI; docs updated;
 KISS respected (no unused abstraction); PR description complete; no secrets or

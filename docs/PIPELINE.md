@@ -43,7 +43,7 @@ to be normalized), `spellcheck.txt`, `keymap.json`, `token_df.json` and `entitie
 since M42 (nothing on cPanel read them since M18), so building it runs no
 embedder; the semantic vectors are the separate `--vps-out` artifact below.
 M21 added the `normalized_tags`, `normalized_brand` and `normalized_category`
-columns to `products.load.sql`.
+columns to `products.load.sql`; M51 added `normalized_hints` (empty without `--enrich`, [below](#enrichment)).
 
 <a id="category-ids"></a>**Category ids (M50).** With the export's `category_ids` column, the load file's `category_ids`
 column holds the product's ids (`"12,40"`, sorted) and `category` / `normalized_category` hold the names joined with
@@ -69,6 +69,35 @@ Since M45 the file also carries `"used": [product ids]` (optional, sorted): the 
 `/reload` (a pre-M44 bundle has neither) and validated when present (`invalid_token_df`, `invalid_entities`; `token_df.json`'s `n`
 must equal `meta.count`, and the versions in `meta.json` must match the code's).
 
+<a id="enrichment"></a>**Product enrichment (M51, optional).** `pipeline/enrich.py --csv export.csv --cache PATH [--limit N]
+[--dry-run]` asks an OpenAI-compatible LLM (the `ALIAS_LLM_*` settings of `gen_aliases.py`) for up to 8 short Persian
+words a shopper might type for each product that are **not** already in its text (`کامیونی` for a truck simulator).
+The prompt is `pipeline/enrich_prompt.txt` (Persian only, no invented brand or product, no generic shop words,
+nothing when unsure, strict JSON); the script keeps only hints in Persian script without Latin letters, at most 3
+words / 40 characters, not in `ENRICH_BLOCKLIST`, adding at least one word the product's text lacks. Products go in
+batches of `ENRICH_BATCH_SIZE` (25); a failing request is retried with backoff (2, 4, 8 s) and, still failing, its
+products are counted as failed and asked again on the next run. The answers go to the **cache** (a JSON file),
+written atomically after **every** batch, keyed by `product_id:sha1(title_fa, title_en, category, brand)`: a crash or
+a rerun never pays for a product twice, and a product whose title, category or brand changed is asked again (its
+old entry is ignored). `--dry-run` only counts; `--limit N` asks at most N uncached products. Every batch prints a
+progress line, the end a summary (enriched, skipped = already cached or no hint, failed; exit 1 when some failed).
+Stdlib only. Keep the cache on Google Drive between builds ([TRAINING-COLAB.md](TRAINING-COLAB.md)).
+
+`build.py` / `release.py --enrich CACHE` read the cache's hints of the current products into `normalized_hints`
+(normalized, joined with ` | `; searched by the keyword tier at `search.hint_weight`,
+[SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#hints)) and append them to the VPS passage right after the category, before
+the model and specs, so the passage cut never drops them. A missing cache file fails the build. Without `--enrich` the
+build is unchanged except that the column exists and is empty. Hints are never in `spellcheck.txt` or
+`token_df.json`. Note that `--enrich` changes the VPS passages: build the VPS vectors with the same flag.
+
+<a id="gen-intents"></a>**Intent candidates (M51).** `pipeline/gen_intents.py --queries-file zero.csv --categories
+categories.json [--tags tags.txt] [--out intent_map.generated.json] [--limit N]` sends the zero-result queries (the
+`--grouped` CSV of `server/tools/logs-export.php`), the bundle's `categories.json` and the tags of `tags.txt` (one per
+line) to the same LLM and asks which categories / tags each query means. Only ids of `categories.json` and tags of
+`tags.txt` survive (anything else is dropped), keys are normalized and at most 4 words. The output is candidates in
+the intent map format for the panel's "Import candidates" box ([ADMIN.md](ADMIN.md#intent-page-m51)); the script never
+writes a live file.
+
 **Embedding contract (model parity, contract 2).** The semantic tier's model
 is bge-m3 on the VPS: `build.py --vps-out` embeds products with
 `SEARCH_VPS_MODEL*` / `SEARCH_VPS_POOLING` / prefixes, and the VPS embeds
@@ -76,7 +105,7 @@ queries with the same model, revision, pooling and prefix (`vps/README.md`,
 "Model parity"); its `/reload` refuses vectors whose `meta.json` differs. The
 cPanel bundle has no vectors (M42); `/reload` there checks the normalization
 version and the count (contract 3). The passage is a bounded composed field, in priority order
-`title_fa title_en tags brand category model` (tags early since M21), the
+`title_fa title_en tags brand category [hints] model` (tags early since M21; hints with `--enrich`, M51), the
 feature titles, the attribute values, then the truncated `desc` (at most
 `SEARCH_DESC_CHAR_LIMIT`), all within
 `SEARCH_PASSAGE_CHAR_LIMIT` characters (default 1000): the description gives

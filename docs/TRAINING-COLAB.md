@@ -91,6 +91,37 @@ print(sum(1 for _ in csv.DictReader(open('/content/export.csv', encoding='utf-8'
 
 It **must equal the number `db_export.py` printed in step 0** (24701 in the example). If it is lower, the upload was truncated or corrupted: redo step 6. Do not build from a short file; the index would silently miss products.
 
+## Step 7b — product enrichment (optional, M51)
+
+Skip this step to build without enrichment hints. With it, an LLM proposes up to 8 short Persian shopper words per
+product ([PIPELINE.md](PIPELINE.md#enrichment)). The answers are kept in a **cache on Google Drive**, so the next build
+only asks for new or renamed products and a disconnected session loses nothing that was already paid for.
+
+1. Add the LLM settings as Colab **secrets** (key icon in the left bar; never type the key into a cell):
+   `ALIAS_LLM_BASE_URL` (an OpenAI-compatible endpoint, e.g. `https://api.openai.com/v1`), `ALIAS_LLM_MODEL` and
+   `ALIAS_LLM_API_KEY`, each with "Notebook access" on.
+2. Mount Drive and load the secrets into the environment (one cell):
+   ```python
+   from google.colab import drive, userdata
+   import os
+   drive.mount('/content/drive')
+   os.makedirs('/content/drive/MyDrive/search-enrich', exist_ok=True)
+   for name in ('ALIAS_LLM_BASE_URL', 'ALIAS_LLM_MODEL', 'ALIAS_LLM_API_KEY'):
+       os.environ[name] = userdata.get(name)
+   ```
+3. Count first, then try a few products and read the cache before paying for the whole catalog:
+   ```
+   !cd /content/test-search-engine && python pipeline/enrich.py --csv /content/export.csv --cache /content/drive/MyDrive/search-enrich/enrich_cache.json --dry-run
+   !cd /content/test-search-engine && python pipeline/enrich.py --csv /content/export.csv --cache /content/drive/MyDrive/search-enrich/enrich_cache.json --limit 50
+   ```
+4. The full run (resumable: rerun the same cell after a disconnect or a "failed" summary; cached products are skipped):
+   ```
+   !cd /content/test-search-engine && python pipeline/enrich.py --csv /content/export.csv --cache /content/drive/MyDrive/search-enrich/enrich_cache.json
+   ```
+   Every batch prints `batch i/n: ...`; the end prints `done: X products enriched, Y skipped (...), Z failed`.
+5. In step 8 add `--enrich /content/drive/MyDrive/search-enrich/enrich_cache.json` to the `release.py` line (the same
+   flag feeds both the bundle and the VPS passages).
+
 ## Step 8 — build
 
 ```
@@ -113,7 +144,15 @@ Built release.zip: <N> products, dim 384, embedder mock, <n> files
 !cd /content/test-search-engine && SEARCH_EMBED_BATCH_SIZE=8 python pipeline/release.py --csv /content/export.csv --out /content/release.zip
 ```
 
-(the default is 16; try 8, then 4). Other build options, if you need them, are `--aliases FILE` and `--desc-index-chars N` (see [CONFIGURATION.md](CONFIGURATION.md#pipeline-build-machine)).
+(the default is 16; try 8, then 4). Other build options, if you need them, are `--enrich CACHE` (step 7b), `--intent-map FILE` and `--desc-index-chars N` (see [CONFIGURATION.md](CONFIGURATION.md#pipeline-build-machine)).
+
+With enrichment (step 7b):
+
+```
+!cd /content/test-search-engine && python pipeline/release.py --csv /content/export.csv --out /content/release.zip --enrich /content/drive/MyDrive/search-enrich/enrich_cache.json
+```
+
+It also prints `Enrichment: hints for <h> of <N> products from ...`.
 
 ## Step 9 — download both outputs
 
@@ -142,5 +181,7 @@ Then confirm the count on both hosts: `GET /health` on cPanel reports `product_c
 - **Category ids (M50).** `release.py` prints a warning when some products' category names do not pair with their
   `category_ids` (a category name containing ` | `); the build still succeeds and only that category's name may be blank on
   the panel's category priority page. Rename the category in OpenCart if it matters.
+- **Enrichment cache (M51).** Keep `enrich_cache.json` on Drive and never delete it between builds: it holds every
+  paid answer. A corrupt cache stops `enrich.py` (it is never overwritten); restore it from Drive's version history.
 - **Always check the count twice:** in step 7 before building, and through `/health` after the reload (step 10).
 - **Model, revision and dimension must not drift.** The pipeline's `SEARCH_VPS_MODEL*` and `SEARCH_VPS_POOLING` must match the VPS (contract 2); a build with different values is refused by the VPS `/reload`. Leave the defaults unless you are deliberately changing the model ([INTEGRATION.md](../INTEGRATION.md#changing-the-model)).

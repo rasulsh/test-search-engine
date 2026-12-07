@@ -18,7 +18,13 @@ Candidate keys, from the real queries that returned nothing or the wrong thing (
 | `دونفره` | two-player / co-op games |
 | `کودک` | children's games |
 
-How to fill it (the format is `{"تفنگی": {"category": ["..."], "tags": ["..."]}}`, keys already normalized, at most a
+**Since M51 fill it in the admin panel** ("نیت جستجو", `?p=intents`, [ADMIN.md](ADMIN.md#intent-page-m51)): add each key
+there and pick its categories from the bundle's list, or let `pipeline/gen_intents.py` propose them from the
+zero-result export and accept them in the page's "Import candidates" box. The panel checks that every category and tag
+exists, so nothing has to be copied by hand. The file route below still works (the bundle's map is merged under the
+panel's).
+
+The file route (the format is `{"تفنگی": {"category": ["..."], "tags": ["..."]}}`, keys already normalized, at most a
 handful of names per key):
 
 1. In the admin panel's analytics, look at the categories and tags of the products that *should* answer each key (the
@@ -27,8 +33,7 @@ handful of names per key):
    in normalized form.
 3. Edit `pipeline/intent_map.json`, build, upload, `/reload`.
 
-An intent word is a **boost** on products the keyword and semantic tiers already returned (M34); only a query made of
-generic words alone (`بازی`, `بازی خرید`) uses the map to *list* the category's products (M44). `بازی تفنگی` therefore
-needs the semantic tier to return the shooter games at all (it returned nothing above `search.semantic_min_score`): the
-map then lifts the right category among them. If the semantic tier stays empty for it, add the key as an alias of the
-tag the shooters carry instead.
+An intent word is a **boost** on products the keyword and semantic tiers already returned (M34), and since M51 its
+products are also **appended** when the answer has fewer than `search.intent_fill_min_results` (5) products (the intent
+fill, [SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#intent-fill)). `بازی تفنگی` therefore lists the shooter games even when the
+semantic tier returns nothing for it.

@@ -2,9 +2,9 @@
 
 /**
  * The admin panel (M39): one entry file, routed with `?p=`. Persian RTL, username + password
- * login, its own session, CSRF on every POST, HTTPS only. Pages: status, ops, aliases (M41), synonyms,
- * tester, analytics, logs, audit, help. `?p=analytics&format=json` is the dashboard's JSON for a
- * logged-in session.
+ * login, its own session, CSRF on every POST, HTTPS only. Pages: status, ops, settings (M46), aliases (M41),
+ * categories (M50), intents (M51), synonyms, tester, analytics, vps (M47), logs, audit, help.
+ * `?p=analytics&format=json` is the dashboard's JSON for a logged-in session.
  * Setup and settings: docs/ADMIN.md.
  */
 
@@ -13,6 +13,8 @@ declare(strict_types=1);
 use App\AdminAuth;
 use App\AdminAliases;
 use App\AdminCategories;
+use App\AdminIntents;
+use App\AdminIntentsViews;
 use App\AdminAliasViews;
 use App\AdminOps;
 use App\AdminOpsViews;
@@ -103,8 +105,8 @@ try {
     $auth->start($mount);
 
     $pages = [
-        'status', 'ops', 'settings', 'aliases', 'categories', 'synonyms', 'tester', 'analytics', 'vps', 'logs',
-        'audit', 'help',
+        'status', 'ops', 'settings', 'aliases', 'categories', 'intents', 'synonyms', 'tester', 'analytics', 'vps',
+        'logs', 'audit', 'help',
     ];
     $page = (string) ($_GET['p'] ?? 'status');
     $json = $page === 'analytics' && ($_GET['format'] ?? '') === 'json';
@@ -175,7 +177,7 @@ try {
         $redirect('p=status');
         return;
     }
-    $writable = ['ops', 'aliases', 'settings', 'vps', 'categories'];
+    $writable = ['ops', 'aliases', 'settings', 'vps', 'categories', 'intents'];
     if (!in_array($page, $pages, true) || ($method !== 'GET' && !in_array($page, $writable, true))) {
         $unknown = !in_array($page, $pages, true);
         $refuse($unknown ? 404 : 405, $fa['errors'][$unknown ? 'not_found' : 'method']);
@@ -184,7 +186,21 @@ try {
     $aliasPost = null;
     $settingsPost = null;
     $categoriesPost = null;
-    if ($method === 'POST' && $page === 'categories') {
+    $intentsPost = null;
+    if ($method === 'POST' && $page === 'intents') {
+        // A save that changes the panel's intent map flushes the result cache and flags a warm-up (reason intent_map).
+        $intentOps = new AdminIntents($config, $pdo, $audit, $ip, null, null, new AdminOps($config, $pdo, $audit, $ip));
+        $intentsPost = $intentOps->handle($_POST);
+        if ($intentsPost['status'] === 'rejected') {
+            $refuse(400, $fa['intents']['status']['rejected']);
+            return;
+        }
+        if (in_array($intentsPost['status'], ['saved', 'deleted', 'imported'], true)) {
+            $redirect(AdminIntents::redirectQuery($intentsPost));
+            return;
+        }
+        // A preview, or not saved: the page again, with what was typed.
+    } elseif ($method === 'POST' && $page === 'categories') {
         // A save that changes a factor flushes the result cache and flags a warm-up (reason category_priority).
         $categoryOps = new AdminCategories($config, $audit, $ip, null, null, new AdminOps($config, $pdo, $audit, $ip));
         $categoriesPost = $categoryOps->save($_POST);
@@ -243,7 +259,15 @@ try {
         return;
     } elseif ($method === 'POST' && $page === 'settings') {
         $layers ??= Config::layers(Config::file());
-        $settingsOps = new AdminSettings($config, $layers['file'], $audit, $ip);
+        // M51: a change to the hint blocklist / weight or the intent fill flushes the cache and flags a warm-up.
+        $settingsOps = new AdminSettings(
+            $config,
+            $layers['file'],
+            $audit,
+            $ip,
+            null,
+            new AdminOps($config, $pdo, $audit, $ip)
+        );
         $action = (string) ($_POST['action'] ?? '');
         if ($action === 'settings_restore') {
             $settingsPost = ['tab' => 'history', 'result' => $settingsOps->restore(
@@ -404,6 +428,21 @@ try {
                     + ['warm_requested' => ($_GET['warm'] ?? '') === '1'],
                 'result' => $categoriesPost, 'state' => $categoryOps->store()->read(),
                 'categories' => $categoryOps->categories()->all(),
+            ]);
+            break;
+        case 'intents':
+            $intentOps ??= new AdminIntents($config, $pdo, $audit, $ip);
+            $test = (string) ($_GET['test'] ?? '');
+            $body = AdminIntentsViews::page([
+                'csrf' => $csrf, 'writable' => $intentOps->store()->writable(),
+                'saved' => in_array($_GET['saved'] ?? '', ['saved', 'deleted', 'imported'], true) ? $_GET['saved'] : '',
+                'count' => (int) ($_GET['n'] ?? 0),
+                'refresh' => (isset($_GET['flushed']) ? ['cache_flushed' => $_GET['flushed'] === '1'] : [])
+                    + ['warm_requested' => ($_GET['warm'] ?? '') === '1'],
+                'result' => $intentsPost, 'state' => $intentOps->store()->read(),
+                'entries' => $intentOps->map()->entries(), 'categories' => $intentOps->categories()->all(),
+                'edit' => App\IntentMap::key((string) ($_GET['edit'] ?? '')),
+                'test' => $test === '' || $method !== 'GET' ? null : $intentOps->test($test),
             ]);
             break;
         case 'synonyms':

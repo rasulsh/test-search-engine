@@ -240,6 +240,30 @@ deny-all `.htaccess` ships. Upgrading from M40, in full:
    search keeps serving exactly the aliases it served before. From then on edit aliases in the panel only; editing
    `pipeline/aliases.json` no longer changes the live search.
 
+<a id="upgrading-to-m51"></a>**Upgrading to M51 (panel intent map, intent fill, product enrichment).** Deploy M50 first. Steps:
+1. **Code.** Unzip the new `release.zip` (or copy the changed `server/` files: `public/admin.php`, new `src/IntentStore.php`,
+   `src/AdminIntents.php`, `src/AdminIntentsViews.php`, and the changed `src/IntentMap.php`, `src/Keyword.php`,
+   `src/SearchController.php`, `src/Ranker.php`, `src/QueryEntities.php`, `src/Logger.php`, `src/ProductLoader.php`,
+   `src/Config.php`, `src/SettingRules.php`, `src/SettingsValidator.php`, `src/AdminSettings.php`, `src/Audit.php`,
+   `src/AdminStrings.php`, `src/AdminViews.php`, `src/AdminAliasViews.php`). No `config.php` edit: the three new keys
+   (`search.intent_fill_min_results` 5, `search.hint_weight` 4.0, `search.hint_blocklist` empty) have defaults and are
+   on the settings page.
+2. **Migration (one, small).** `mysql search_db < db/migrations/2026-12-07_search_logs_intent_filled.sql` (idempotent; adds
+   `search_logs.intent_filled`; rollback `2026-12-07_search_logs_intent_filled.down.sql`; also in `release.zip` under
+   `db/migrations/`). The logger adds the column itself on its first write when its database user may ALTER; until it
+   exists the log row is written without it (a log failure never fails a search).
+3. **Rebuild (for the hints column).** The new code works with the old bundle: no `normalized_hints` column = no hint
+   matching. The next catalog build adds the column (empty without `--enrich`) and the reload swap brings it with the
+   new FULLTEXT index from `db/schema.sql`: no `ALTER`. To fill it, run `pipeline/enrich.py` and build with `--enrich`
+   ([TRAINING-COLAB.md](TRAINING-COLAB.md#step-7b--product-enrichment-optional-m51)); reload the VPS vectors from the
+   **same** build (their passages then carry the hints).
+4. **Intent map.** Open `?p=intents` in the panel (`server/storage/` writable). The bundle's `intent_map.json` keeps
+   working and is listed; panel entries override it per key. Each save is live on the next request (flush + warm-up,
+   reason `intent_map`). Check a key with its **test** button and in the tester.
+5. **Rollback.** The previous release's code ignores `storage/intent_map.json` and the new column; drop the column with
+   the `.down.sql` if you want it gone. To drop every panel entry, delete `server/storage/intent_map.json` (or copy a
+   backup from `storage/backups/` over it).
+
 <a id="upgrading-to-m50"></a>**Upgrading to M50 (category priority).** No migration and no `config.php` edit
 (`search.category_priority_enabled` defaults to on and is editable on the settings page). Steps:
 1. **Code.** Unzip the new `release.zip` (or copy the changed `server/` files: `public/admin.php`, new

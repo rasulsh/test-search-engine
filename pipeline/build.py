@@ -44,6 +44,7 @@ from typing import Any
 import phpserialize
 
 import config as pipeline_config
+import enrich as _enrich
 from embed import create_embedder, embed_passages
 from normalize import NORMALIZATION_VERSION, collapse, normalize, normalize_sku
 
@@ -77,8 +78,12 @@ _SERVER_COLUMNS = (
     "product_id", "title", "description", "normalized_title", "normalized_desc",
     "normalized_specs", "normalized_tags", "normalized_brand", "normalized_category",
     "normalized_collapsed", "brand", "category", "model", "sku", "normalized_sku",
-    "price", "stock", "url", "image", "popularity", "category_ids",
+    "price", "stock", "url", "image", "popularity", "category_ids", "normalized_hints",
 )
+
+# M51: the enrichment hints of a product (enrich.py) are stored normalized, joined with this
+# (server/src/Keyword.php HINT_SEPARATOR).
+HINT_SEPARATOR = " | "
 
 # The staging table is created from the live table's definition in the schema,
 # so products.load.sql is self-contained and carries schema changes.
@@ -316,10 +321,14 @@ def _finalize_field(raw: str, quoted: bool) -> str | None:
 # --- Transform -------------------------------------------------------------
 
 def compose_passage(
-    product: dict[str, Any], desc_char_limit: int, passage_char_limit: int = 0
+    product: dict[str, Any],
+    desc_char_limit: int,
+    passage_char_limit: int = 0,
+    hints: list[str] | None = None,
 ) -> str:
     """Bounded field embedded per product, in priority order: titles, tags
-    (franchise / alternate names, so they sit early), brand, category, model,
+    (franchise / alternate names, so they sit early), brand, category, the
+    enrichment hints (M51, enrich.py; before the specs so a passage cut keeps them), model,
     feature titles, attribute values, then a truncated
     description. At most passage_char_limit characters (0 = no cap) so it stays
     within the model's token limit: the description gives way first, then the
@@ -331,6 +340,7 @@ def compose_passage(
         clean_tags(product.get("tags")),
         product.get("brand"),
         category_text(product),
+        *(hints or []),
         product.get("model"),
         *(feature_titles(product.get("feature")) or []),
         *(value for _, value in attribute_pairs(product.get("attributes"))),
@@ -430,7 +440,9 @@ def build_categories(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for cid in sorted(counts)]
 
 
-def to_server_row(product: dict[str, Any], desc_index_chars: int = 0) -> dict[str, Any]:
+def to_server_row(
+    product: dict[str, Any], desc_index_chars: int = 0, hints: list[str] | None = None
+) -> dict[str, Any]:
     title = f"{product.get('title_fa') or ''} {product.get('title_en') or ''}".strip()
     description = str(product.get("desc") or "")
     sku = str(product.get("sku") or "")
@@ -471,6 +483,11 @@ def to_server_row(product: dict[str, Any], desc_index_chars: int = 0) -> dict[st
         "popularity": int(product.get("popularity") or 0),
         # M50: sorted, comma separated, no spaces ("" for an export without the column).
         "category_ids": ",".join(str(cid) for cid in sorted(set(category_ids(product)))),
+        # M51: enrich.py's hints, normalized ("" without --enrich). Searched by the keyword tier
+        # at search.hint_weight; never in the spellcheck dictionary or token_df.json.
+        "normalized_hints": HINT_SEPARATOR.join(
+            dict.fromkeys(h for h in (normalize(x) for x in hints or []) if h)
+        ),
     }
 
 
@@ -544,7 +561,10 @@ def warn_malformed_features(products: list[dict[str, Any]]) -> int:
 
 
 def build_bundle(
-    products: list[dict[str, Any]], out_dir: str | Path, config: dict[str, Any]
+    products: list[dict[str, Any]],
+    out_dir: str | Path,
+    config: dict[str, Any],
+    hints: dict[int, list[str]] | None = None,
 ) -> dict[str, Any]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -555,7 +575,8 @@ def build_bundle(
     staging_table = f"{products_table}_new"
 
     desc_index_chars = int(config["build"].get("desc_index_chars", 0))
-    server_rows = [to_server_row(p, desc_index_chars) for p in products]
+    hints = hints or {}
+    server_rows = [to_server_row(p, desc_index_chars, hints.get(int(p["id"]))) for p in products]
     (out / "products.load.sql").write_text(
         build_products_sql(
             server_rows,
@@ -611,7 +632,10 @@ def build_bundle(
 
 
 def build_vps_vectors(
-    products: list[dict[str, Any]], out_dir: str | Path, config: dict[str, Any]
+    products: list[dict[str, Any]],
+    out_dir: str | Path,
+    config: dict[str, Any],
+    hints: dict[int, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Product vectors for the VPS vector service (vps/README.md): vectors.bin,
     vectors.idx and meta.json in the bundle's format, embedded with
@@ -624,6 +648,7 @@ def build_vps_vectors(
             p,
             int(config["build"]["desc_char_limit"]),
             int(config["build"].get("passage_char_limit", 0)),
+            (hints or {}).get(int(p["id"])),
         )
         for p in products
     ]
@@ -657,6 +682,18 @@ def build_vps_vectors(
     return meta
 
 
+def read_hints(cache: str | None, products: list[dict[str, Any]]) -> dict[int, list[str]]:
+    """The --enrich cache's hints of these products ({} without --enrich); a missing cache is an
+    error, not a silent build without hints."""
+    if not cache:
+        return {}
+    if not Path(cache).is_file():
+        raise ValueError(f"enrichment cache not found: {cache}")
+    hints = _enrich.load_hints(cache, products)
+    print(f"Enrichment: hints for {len(hints)} of {len(products)} products from {cache}")
+    return hints
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the search index bundle.")
     source = parser.add_mutually_exclusive_group(required=True)
@@ -667,6 +704,9 @@ def main(argv: list[str] | None = None) -> int:
                                           "(vps/README.md).")
     parser.add_argument("--intent-map", help="Intent map file (default SEARCH_INTENT_MAP_FILE, "
                                              "else pipeline/intent_map.json).")
+    parser.add_argument("--enrich", metavar="CACHE",
+                        help="Enrichment cache of enrich.py (M51): its hints go into the "
+                             "normalized_hints column and the VPS passage.")
     args = parser.parse_args(argv)
     if not (args.out or args.vps_out):
         parser.error("give --out, --vps-out, or both")
@@ -686,11 +726,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("no products found in the input")
 
     warn_malformed_features(products)
+    try:
+        hints = read_hints(args.enrich, products)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     if args.out:
-        meta = build_bundle(products, args.out, config)
+        meta = build_bundle(products, args.out, config, hints)
         print(f"Built bundle: {meta['count']} products")
     if args.vps_out:
-        meta = build_vps_vectors(products, args.vps_out, config)
+        meta = build_vps_vectors(products, args.vps_out, config, hints)
         print(f"Built VPS vectors: {meta['count']} products, {meta['model']}, "
               f"dim {meta['dim']}, embedder {meta['embedder']}")
     return 0

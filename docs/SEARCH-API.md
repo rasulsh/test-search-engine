@@ -45,7 +45,11 @@ keyword hit (match type, score, whether the title / a structured field / a name
 matched), whether it was pinned by an exact SKU, and, for hybrid results, the
 blend: raw and normalized keyword score, cosine and normalized cosine, the
 blended relevance, every boost (`stock`, `popularity`, `brand`, `category`,
-`tag`) and the final score. The breakdown is computed for that response only
+`tag`), the category factor (M50) and the final score. Since M51 `debug.intent` is `null` or
+`{keys, category_ids, categories, tags, fill_min, filled}` (the intent map keys the query named and how many rows the
+intent fill appended), and a row may carry `tier: "intent"` (appended by the fill), a top-level `category_factor`
+(keyword-only priority reorder or the fill's order) and `hints` (the enrichment hint phrases a query word reached).
+The breakdown is computed for that response only
 and is never written to the log. The search test page shows it under each card
 when opened as `test.html?debug` and given the token.
 

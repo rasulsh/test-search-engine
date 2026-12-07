@@ -57,6 +57,21 @@ def load() -> dict[str, Any]:
             "max_variant_chars": int(os.getenv("ALIAS_MAX_VARIANT_CHARS", "40")),
             "max_name_chars": int(os.getenv("ALIAS_MAX_NAME_CHARS", "60")),
         },
+        # Offline product enrichment (enrich.py, M51): the same LLM endpoint as alias_llm.
+        "enrich": {
+            "batch_size": int(os.getenv("ENRICH_BATCH_SIZE", "25")),
+            "max_hints": int(os.getenv("ENRICH_MAX_HINTS", "8")),
+            "max_words": int(os.getenv("ENRICH_MAX_WORDS", "3")),
+            "max_chars": int(os.getenv("ENRICH_MAX_CHARS", "40")),
+            "retries": int(os.getenv("ENRICH_RETRIES", "3")),
+            "backoff_seconds": float(os.getenv("ENRICH_BACKOFF_SECONDS", "2")),
+            # Generic shop words never kept as a hint (comma separated); the server's
+            # search.hint_blocklist drops more at query time.
+            "blocklist": [w.strip() for w in os.getenv(
+                "ENRICH_BLOCKLIST",
+                "بازی,خرید,اورجینال,اصل,ارزان,قیمت,فروش,جدید,محصول,کالا,گیمینگ,بهترین,تخفیف,ارسال",
+            ).split(",") if w.strip()],
+        },
         "keyword": {
             # Tokens shorter than this are ignored when building the dictionaries.
             "min_token_length": int(os.getenv("SEARCH_MIN_TOKEN_LENGTH", "2")),

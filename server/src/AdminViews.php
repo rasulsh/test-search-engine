@@ -300,6 +300,7 @@ final class AdminViews
             $summary = $action === Audit::SETTINGS_SAVE
                 ? AdminStrings::fill($t['settings_save'], $total, $keys)
                 : AdminStrings::fill($t['settings_restore'], (string) ($detail['backup'] ?? ''), $total, $keys);
+            $summary .= AdminCategories::refreshText($detail); // M51: the hint / intent-fill keys refresh the cache
 
             return '<bdi dir="auto">' . self::e($summary) . '</bdi>';
         }
@@ -317,6 +318,20 @@ final class AdminViews
                     self::num((int) ($detail['listed'] ?? 0))
                 );
             $summary .= AdminCategories::refreshText($detail);
+
+            return '<bdi dir="auto">' . self::e($summary) . '</bdi>';
+        }
+
+        if ($action === Audit::INTENT_MAP_SAVE) {
+            $keys = (array) ($detail['keys'] ?? []);
+            $more = (int) ($detail['total'] ?? 0) - count($keys);
+            $summary = AdminStrings::fill(
+                $t['intent_map_save'],
+                (string) ($t['intent_map_ops'][(string) ($detail['op'] ?? '')] ?? ($detail['op'] ?? '-')),
+                ($keys === [] ? '-' : implode(AdminStrings::fa()['ui']['list_sep'], array_map('strval', $keys)))
+                    . ($more > 0 ? ' (+' . self::num($more) . ')' : ''),
+                self::num((int) ($detail['entries'] ?? 0))
+            ) . AdminCategories::refreshText($detail);
 
             return '<bdi dir="auto">' . self::e($summary) . '</bdi>';
         }

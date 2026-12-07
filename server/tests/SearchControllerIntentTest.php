@@ -14,7 +14,8 @@ use App\Synonyms;
  * M34 through the production wiring (SearchController::fromConfig): an intent
  * word that no product holds is mapped to a category, which then earns the
  * existing category_match_boost; nothing new is admitted and other queries are
- * untouched. The VPS is FakeVps, answered in-process.
+ * untouched. The VPS is FakeVps, answered in-process. The intent fill (M51) is off here, so the boost
+ * is seen alone; SearchControllerIntentFillTest covers the fill.
  */
 final class SearchControllerIntentTest extends DatabaseTestCase
 {
@@ -46,7 +47,7 @@ final class SearchControllerIntentTest extends DatabaseTestCase
         Synonyms::clearCache();
     }
 
-    private function controller(?string $intentJson, int $maxTerms = 4): SearchController
+    private function controller(?string $intentJson, int $maxTerms = 4, int $fill = 0): SearchController
     {
         if ($intentJson !== null) {
             file_put_contents($this->dataDir . '/' . IntentMap::FILE, $intentJson);
@@ -54,6 +55,7 @@ final class SearchControllerIntentTest extends DatabaseTestCase
         $config = Config::defaults();
         $config['paths']['data'] = $this->dataDir;
         $config['search']['intent_max_terms'] = $maxTerms;
+        $config['search']['intent_fill_min_results'] = $fill;
         $unit = [1.0, 0.0, 0.0];
         $vps = FakeVps::client(['products' => [
             1 => $unit, 2 => $unit,
@@ -92,6 +94,20 @@ final class SearchControllerIntentTest extends DatabaseTestCase
 
         // Product 3 shares the mapped category but its blended relevance is under the floor.
         self::assertNotContains(3, $boosted['product_ids']);
+    }
+
+    public function testWithTheIntentFillTheFloorDroppedProductComesAfterTheRankedRows(): void
+    {
+        // M51: two products is below the fill threshold: the mapped category's other product is appended,
+        // after the ranked ones, and marked as the intent tier in the debug breakdown.
+        $found = $this->controller(self::map(), 4, 5)->search(['q' => 'steering'], true);
+
+        self::assertSame([2, 1, 3], $found['product_ids']);
+        self::assertSame('intent', $found['debug']['results'][2]['tier']);
+        self::assertArrayNotHasKey('tier', $found['debug']['results'][0]);
+        self::assertSame(['steering'], $found['debug']['intent']['keys']);
+        self::assertSame(1, $found['debug']['intent']['filled']);
+        self::assertNull($found['cosine_scores'][2]);
     }
 
     public function testTheBoostIsTheExistingCategoryBoostInTheDebugBreakdown(): void

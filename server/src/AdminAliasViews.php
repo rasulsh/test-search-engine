@@ -518,6 +518,37 @@ final class AdminAliasViews
     }
 
     /**
+     * The intent map's answer for the query (M51): the keys found, their categories and tags, and how many products
+     * the intent fill appended. Nothing when the query names no intent key.
+     *
+     * @param array<string, mixed>|null $intent the debug breakdown's `intent`
+     * @param array<string, mixed> $t
+     */
+    private static function intentRows(?array $intent, array $t): string
+    {
+        if ($intent === null) {
+            return '';
+        }
+        $sep = AdminStrings::fa()['ui']['list_sep'];
+        $parts = array_merge(
+            array_map(static fn (string $k): string => '«' . $k . '»', $intent['keys']),
+            $intent['categories'],
+            array_map(static fn (int $id): string => '#' . $id, $intent['category_ids']),
+            $intent['tags']
+        );
+        $html = '<dt>' . self::e($t['intent']) . '</dt><dd><bdi>' . self::e(implode($sep, $parts)) . '</bdi>';
+        if ((int) $intent['filled'] > 0) {
+            $html .= '<div class="note">' . self::e(AdminStrings::fill(
+                $t['intent_filled'],
+                AdminViews::num((int) $intent['filled']),
+                AdminViews::num((int) $intent['fill_min'])
+            )) . '</div>';
+        }
+
+        return $html . '</dd>';
+    }
+
+    /**
      * The brands / platforms the query named (M44) and, when no candidate carries the brand, the brand asked for
      * and not found; nothing when the query named none.
      *
@@ -593,7 +624,8 @@ final class AdminAliasViews
             . self::e($r['query']['normalized']) . '</bdi></dd><dt>' . self::e($t['tier']) . '</dt><dd>'
             . self::e($t['tiers'][$tier] ?? $tier) . '</dd><dt>' . self::e($t['did_you_mean']) . '</dt><dd>'
             . $suggestion . '</dd><dt>' . self::e($t['count']) . '</dt><dd>' . AdminViews::num($r['count'])
-            . '</dd>' . self::entityRows($r['debug']['entities'] ?? null, $t) . '</dl>';
+            . '</dd>' . self::entityRows($r['debug']['entities'] ?? null, $t)
+            . self::intentRows($r['debug']['intent'] ?? null, $t) . '</dl>';
 
         $rows = '';
         $show = (int) ($d['show'] ?? self::TESTER_SHOW);
@@ -601,17 +633,21 @@ final class AdminAliasViews
             $hit = $row['keyword_hit'];
             $type = $hit === null ? 'semantic' : (string) $hit['match_type'];
             $coverage = $hit === null ? '—' : self::e(number_format((float) $hit['coverage'], 2, '.', ''));
-            // M50: the category priority factor the blend applied (none without the semantic tier).
-            $factor = isset($row['blend']['category_factor'])
-                ? self::e(number_format((float) $row['blend']['category_factor'], 2, '.', '')) : '—';
+            // M50: the category priority factor the blend applied; M51: also the keyword-only reorder's.
+            $applied = $row['blend']['category_factor'] ?? $row['category_factor'] ?? null;
+            $factor = $applied !== null ? self::e(number_format((float) $applied, 2, '.', '')) : '—';
+            // M51: a row the intent fill appended, and the enrichment hints a query word reached.
+            $match = ($row['tier'] ?? '') === 'intent' ? $t['intent_fill'] : ($t['match_types'][$type] ?? $type);
+            $hints = ($row['hints'] ?? []) === [] ? '—'
+                : '<bdi>' . self::e(implode(AdminStrings::fa()['ui']['list_sep'], $row['hints'])) . '</bdi>';
             $rows .= '<tr><td class="c">' . AdminViews::num($row['rank']) . '</td><td class="c">'
                 . AdminViews::num($row['product_id']) . '</td><td dir="auto">'
                 . self::e($d['titles'][$row['product_id']] ?? '') . '</td><td class="c">'
-                . self::e($t['match_types'][$type] ?? $type) . '</td><td class="c">' . $coverage . '</td><td class="c">'
-                . $factor . '</td></tr>';
+                . self::e($match) . '</td><td class="c">' . $coverage . '</td><td class="c">'
+                . $factor . '</td><td dir="auto">' . $hints . '</td></tr>';
         }
         if ($rows === '') {
-            $rows = '<tr><td colspan="6">' . self::e($t['no_results']) . '</td></tr>';
+            $rows = '<tr><td colspan="7">' . self::e($t['no_results']) . '</td></tr>';
         }
 
         $other = $show === self::TESTER_SHOW ? self::TESTER_SHOW_MORE : self::TESTER_SHOW;
@@ -623,6 +659,7 @@ final class AdminAliasViews
             . '</th><th>' . self::e($t['product']) . '</th><th class="c">' . self::e($t['match'])
             . '</th><th class="c">'
             . self::e($t['coverage']) . '</th><th class="c">' . self::e($t['category_factor'])
-            . '</th></tr></thead><tbody>' . $rows . '</tbody></table></div>' . $toggle;
+            . '</th><th>' . self::e($t['hints']) . '</th></tr></thead><tbody>' . $rows . '</tbody></table></div>'
+            . $toggle;
     }
 }

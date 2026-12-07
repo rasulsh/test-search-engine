@@ -88,6 +88,8 @@ The cPanel bundle carries no vectors and no model since M42 (the semantic tier's
 | `search.title_weight` / `search.desc_weight` / `search.phrase_bonus` | 10 / 1 / 5 | field weighting and the adjacent-in-title bonus |
 | `search.spec_weight` | 6 | token found only in attributes / feature titles |
 | `search.tag_weight` / `search.brand_weight` / `search.category_weight` | 8 / 7 / 5 | M21 fields (tags just below the title) |
+| `search.hint_weight` | 4.0 | M51: field weight of the enrichment hints (`normalized_hints`, [PIPELINE.md](PIPELINE.md#enrichment)); keep it clearly below `tag_weight` (the settings page warns at or above it). `0` switches hint matching off. Needs a bundle built with `--enrich`; without the column it does nothing |
+| `search.hint_blocklist` | empty | M51: comma-separated words that never match a hint (a bad word the LLM added): such a word still matches every other field. Part of the result-cache key |
 | `search.sku_prefix_min_length` | 4 | shortest query (with a digit) that prefix-matches SKUs |
 | `search.alias_max_variants` | 6 | alias / synonym query variants, the literal one included (1 = off) |
 | `search.synonyms_max_group_size` | 4 | generated synonym groups larger than this are ignored |
@@ -121,6 +123,7 @@ The cPanel bundle carries no vectors and no model since M42 (the semantic tier's
 | `search.stock_boost` / `search.popularity_boost` | 0.1 / 0.1 | light boosts after the floor |
 | `search.brand_match_boost` / `search.category_match_boost` / `search.tag_match_boost` | 0.15 / 0.1 / 0.1 | M21 match boosts (0 disables one) |
 | `search.intent_max_terms` | `4` | most intent-map keys applied to one query ([intent map](SEARCH-BEHAVIOR.md#intent-map), M34). The mapped categories / tags use the two boosts above; there is no separate knob |
+| `search.intent_fill_min_results` | 5 | M51: when a query names an intent and its answer holds fewer products than this, the intent's products are appended after the ranked rows ([intent fill](SEARCH-BEHAVIOR.md#intent-fill)). `0` switches the fill off. 0 to 1000 |
 | `search.tag_match_min_tokens` | 2 | shortest query that phrase-matches tags |
 | `search.brand_blocklist` | empty | comma-separated normalized brand names never recognized as a brand in a query (a manufacturer name that is also a common word). Part of the result-cache version. See [SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#entities) |
 | `search.entities_enabled` | 1 | M44: master switch of brand / platform recognition ([SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#entities)). Needs the bundle's `entities.json`; without it nothing is recognized |
@@ -237,7 +240,7 @@ The test page's `PRICE_SUFFIX` is a constant in `server/public/test.html`, not a
 | `SEARCH_PASSAGE_CHAR_LIMIT` | 1000 | cap on the whole embedded passage (0 = none) |
 | `SEARCH_DESC_INDEX_CHARS` | 800 | leading description characters keyword-indexed (0 = whole); `release.py --desc-index-chars` overrides. Build-time only |
 | `SEARCH_ALIASES_FILE` | `pipeline/aliases.json` | the owner's [alias file](SEARCH-BEHAVIOR.md#aliases); `release.py --aliases` overrides |
-| `SEARCH_INTENT_MAP_FILE` | `pipeline/intent_map.json` | the owner's [intent map](SEARCH-BEHAVIOR.md#intent-map) (M34); `release.py --intent-map` overrides |
+| `SEARCH_INTENT_MAP_FILE` | `pipeline/intent_map.json` | the owner's [intent map](SEARCH-BEHAVIOR.md#intent-map) (M34); `release.py --intent-map` overrides. Since M51 the owner edits it in the panel instead (`server/storage/intent_map.json`, merged over this one) |
 | `SEARCH_LOAD_MAX_STATEMENT_BYTES` | 1000000 | largest statement in `products.load.sql` (must fit the host's `max_allowed_packet`) |
 | `SEARCH_MIN_TOKEN_LENGTH` | 2 | tokens shorter than this are ignored when building the dictionaries |
 | `SEARCH_PRODUCTS_TABLE` | `products` | table whose definition seeds the staging DDL |
@@ -276,4 +279,16 @@ The flags `--host/--port/--user/--name/--prefix/--language-id/--out` override th
 
 ## Alias generator (offline, M25)
 
-`ALIAS_LLM_BASE_URL`, `ALIAS_LLM_MODEL`, `ALIAS_LLM_API_KEY`, `ALIAS_LLM_BATCH_SIZE` (40), `ALIAS_MAX_VARIANTS` (4), `ALIAS_MAX_VARIANT_CHARS` (40), `ALIAS_MAX_NAME_CHARS` (60): used only by `pipeline/gen_aliases.py`, see [ALIASES.md](ALIASES.md).
+`ALIAS_LLM_BASE_URL`, `ALIAS_LLM_MODEL`, `ALIAS_LLM_API_KEY`, `ALIAS_LLM_BATCH_SIZE` (40), `ALIAS_MAX_VARIANTS` (4), `ALIAS_MAX_VARIANT_CHARS` (40), `ALIAS_MAX_NAME_CHARS` (60): used only by `pipeline/gen_aliases.py`, see [ALIASES.md](ALIASES.md). Since M51 `pipeline/gen_intents.py` (intent candidates, batch size `ALIAS_LLM_BATCH_SIZE`) and `pipeline/enrich.py` use the same endpoint, model and key.
+
+### Product enrichment (offline, M51)
+
+| env | default | meaning |
+| --- | --- | --- |
+| `ENRICH_BATCH_SIZE` | 25 | products per LLM request |
+| `ENRICH_MAX_HINTS` | 8 | hints kept per product |
+| `ENRICH_MAX_WORDS` / `ENRICH_MAX_CHARS` | 3 / 40 | longest hint kept |
+| `ENRICH_RETRIES` / `ENRICH_BACKOFF_SECONDS` | 3 / 2 | a failed request is retried after 2, 4, 8 s; still failing, its products are asked again on the next run |
+| `ENRICH_BLOCKLIST` | بازی, خرید, اورجینال, اصل, ارزان, قیمت, فروش, جدید, محصول, کالا, گیمینگ, بهترین, تخفیف, ارسال | generic words never kept as a hint (comma separated) |
+
+See [PIPELINE.md](PIPELINE.md#enrichment).

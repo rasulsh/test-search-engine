@@ -145,6 +145,16 @@ reordered the same way) and is always active when the bundle has `used`. `search
 this logic. The debug block shows the recognized `condition` and each row's `blend.entity.condition`; the admin
 tester page shows it in Persian.
 
+<a id="hints"></a>**Enrichment hints (M51).** With a bundle built with `--enrich` ([PIPELINE.md](PIPELINE.md#enrichment)),
+each product carries up to 8 short Persian shopper words an LLM proposed that are not in its own text
+(`normalized_hints`, e.g. `کامیونی | شبیه ساز رانندگی`). The keyword tier searches them as one more field, weighted
+`search.hint_weight` (4, below tags 8, brand 7, specs 6 and category 5): a hint match finds the product, but a
+product that holds the word in its own fields ranks above it. A word of `search.hint_blocklist` (or any word when
+`hint_weight` is 0) never matches a hint: a product holding it only in its hints is not found by it, while the
+same word still matches every other field. Hints are not in the spellcheck dictionary or `token_df.json`. The debug
+breakdown lists, per row, the hint phrases a query word reached (`hints`); the tester shows them. Without the column
+(a bundle from before M51) nothing changes.
+
 <a id="soft-and"></a>**Soft AND (M23).** Strict all-words returned nothing as
 soon as one word matched no field: `مدرن وارفار` for the product titled `Call of
 Duty Modern Warfare` (the transliteration `وارفار` is nowhere in the catalog).
@@ -287,19 +297,21 @@ for the budget on a full catalog.
 
 ## Hybrid ranking
 
-<a id="intent-map"></a>**Intent map (M34).** Build-time and file-edited by design: the shipped `intent_map.json` may
-be `{}` (no intent words), and there is no panel editor for it, unlike the aliases.
- Some words a shopper types are in none of a product's
+<a id="intent-map"></a>**Intent map (M34, panel editor since M51).** Some words a shopper types are in none of a product's
 title, tags, brand, category or specs, yet clearly point at a group of products: `فرمون`
 (steering wheel) should lift the gaming wheels and accessories. The **intent map**
-(`pipeline/intent_map.json`, shipped in the bundle as `intent_map.json`) is a small
-owner-curated file, hand-editable like `aliases.json`, from an intent word or phrase to
-category and / or tag names:
+is a small owner-curated map from an intent word or phrase to categories and / or tags:
 
     {
-      "فرمون": { "category": ["لوازم جانبی گیمینگ"], "tags": ["فرمان بازی"] },
-      "شوتر":  { "tags": ["شوتر"] }
+      "کامیونی": { "category_ids": [12], "tags": ["truck simulator"] },
+      "فرمون": { "category": ["لوازم جانبی گیمینگ"], "tags": ["فرمان بازی"] }
     }
+
+Since M51 the owner edits it on the panel's "نیت جستجو" page (`?p=intents`, [ADMIN.md](ADMIN.md#intent-page-m51)),
+which writes `server/storage/intent_map.json` (backup, audit). That file is **merged over** the bundle's
+`intent_map.json` (built from `pipeline/intent_map.json`, `{}` by default): per normalized key the panel's entry wins
+whole. `category_ids` (ids of the bundle's `categories.json`) is what the panel writes; `category` (names) is still
+accepted. A missing or invalid panel file is no panel entry (the bundle's entries still apply; the page says so).
 
 At query time `IntentMap::resolve()` finds every key that occurs **whole** in the query (token
 sequences, longest first, never substrings; at most `search.intent_max_terms`, default 4,
@@ -310,19 +322,30 @@ whose tags contain the mapped tag phrase get `tag_match_boost` (one-word intent 
 since the shopper never typed them, so the keyword tier has not credited them). There is no
 new ranking stage, knob or maths: like every match boost it applies **after** the relevance
 floor, so it only reorders candidates the keyword and semantic tiers already returned and can
-never admit a weak or floor-dropped hit. It applies in hybrid mode only; keyword-only order
-(VPS down or not configured) is unchanged. Without the file, or with `{}`, nothing changes.
+never admit a weak or floor-dropped hit. The boosts apply in hybrid mode only. Without either file, or with `{}`,
+nothing changes. Since M51 the map applies to **every** query (before, only to a query of generic words, M44), and an
+intent can add rows through the intent fill below. The debug answer has an `intent` object (`keys`, `category_ids`,
+`categories`, `tags`, `fill_min`, `filled`); the panel's tester shows it.
+
+<a id="intent-fill"></a>**Intent fill (M51).** When a query names an intent and its final answer holds fewer than
+`search.intent_fill_min_results` products (default 5, `0` = off), the products of that intent's categories / tags
+that are not already in the answer are **appended after the ranked rows**, up to the request's limit. They are
+ordered by category priority (the largest factor among their categories, M50), then in-stock first, then
+popularity; they never move a ranked row. A query of an intent word nobody's text holds (`کامیونی`) therefore
+lists the mapped products instead of nothing. The debug breakdown marks each appended row `tier: "intent"` (with
+its `category_factor` when a priority is set) and `search_logs.intent_filled` counts them per search (0 when none).
+The same order is used for a generic-word query's intent products (M44).
 
 Keys must already be in **normalized** form (lower-case Latin, Persian ی/ک, ASCII digits, no
 half-space or diacritics, single spaces; see [normalization](PIPELINE.md)); values are
 normalized by the build. The build fails with a message naming the offending key if a key
 would change under normalization, because such an entry would silently never match. A
 present file that does not parse is rejected by `/reload` (`invalid_intent_map`). To change
-the map: edit `pipeline/intent_map.json`, build a release, deploy and reload as for any
-catalog update (`release.py --intent-map FILE` points at another file). Entries can be
-discovered by hand from the zero-result queries (`logs-export.php`, M36); extending
-`pipeline/gen_aliases.py` to propose `intent_map.json` entries from the catalog through its
-LLM pass is a possible later step and is **not** part of M34.
+the map: use the panel page (live at once; the save flushes the result cache and flags a warm-up, reason
+`intent_map`, and the result-cache key carries the file's version). The bundle's file still works (edit
+`pipeline/intent_map.json`, build, deploy, reload). Candidates come from the zero-result queries:
+`pipeline/gen_intents.py` asks the LLM which of the shop's category ids and tags each query means and writes
+`intent_map.generated.json` for the page's "Import candidates" box ([PIPELINE.md](PIPELINE.md#gen-intents)).
 
 <a id="category-priority"></a>**Category priority (M50).** The owner gives each category a factor on the panel's
 "اولویت دسته‌ها" page (`?p=categories`): games 1.25, gift cards 1.1, everything else 1.0, for example. The page
@@ -336,7 +359,11 @@ applies after the relevance floor, next to the entity factor:
     score = relevance × (1 + stock + popularity + brand + category + tag boosts) × entity_factor × category_factor
 
 so it only reorders rows that are already relevant: it never rescues a floor-dropped row, never adds one, and
-an exact-SKU hit stays pinned. Keyword-only answers (VPS down or not configured) are not reordered by it. The
+an exact-SKU hit stays pinned. **Keyword-only answers** (VPS down or not configured; since M51) are reordered too,
+the way the brand / platform recognition reorders them: within each run of rows of one match band (title match,
+other field, description, intent, partial) and one entity group, rows are sorted by keyword score × factor, so a
+priority never lifts a description mention above a product the query names; a run whose factors are all equal
+keeps its order. Those rows carry a top-level `category_factor` in debug. The intent fill orders by it as well. The
 debug breakdown shows `blend.category_factor` per row and `settings.category_priority` (how many factors are set);
 the panel's tester has a "ضریب دسته" column. `search.category_priority_enabled=0` turns it off. A missing,
 unreadable or invalid file is no factor (the page says so). A save that changes a factor flushes the result

@@ -30,6 +30,7 @@ final class Audit
     public const SETTINGS_SAVE = 'settings_save';
     public const SETTINGS_RESTORE = 'settings_restore';
     public const CATEGORY_PRIORITY_SAVE = 'category_priority_save';
+    public const INTENT_MAP_SAVE = 'intent_map_save';
 
     private string $table;
 

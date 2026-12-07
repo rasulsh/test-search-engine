@@ -71,8 +71,8 @@ def test_bundle_writes_categories_json_and_the_column(tmp_path: Path) -> None:
     assert [c["id"] for c in categories] == [9, 12, 40]
     sql = (tmp_path / "products.load.sql").read_text(encoding="utf-8")
     assert "category_ids     VARCHAR(1024)" in sql  # the staging table is created from the schema
-    assert "popularity, category_ids)" in sql
-    assert "'12,40')" in sql
+    assert "popularity, category_ids, normalized_hints)" in sql
+    assert "'12,40', '')" in sql
 
 
 def test_bundle_from_old_export_has_empty_categories_json(tmp_path: Path) -> None:

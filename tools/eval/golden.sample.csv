@@ -6,3 +6,4 @@ sample ps5 console,990001;990002,fake ids: a head query with two right answers
 sample gta 5,990003,fake id: a game with a model number
 sample misspelled brand monitor,990004;990005,fake ids: the shopper misspelled the brand
 sample clothes shirt,,fake: off-topic; nothing should come back
+کامیونی,990006;990007,fake ids: an intent word (M51): the truck simulator games must come first

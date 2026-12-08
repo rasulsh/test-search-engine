@@ -26,6 +26,10 @@ line can be deleted. `php server/tools/config-check.php` lists all of it.
   map, the hint blocklist / weight or the fill threshold flushes the result cache and flags a warm-up (reasons
   `intent_map`, `hint_blocklist`, `settings`); the result-cache key also carries the intent file's version and the
   hint blocklist.
+- **Offline scripts** (pipeline env, not `App\Config`): `ENRICH_*` (enrich.py), and `ALIAS_LLM_PROVIDER` (`openai`;
+  `anthropic` calls the Claude Messages API directly, `ALIAS_LLM_BASE_URL` ignored) with `ALIAS_LLM_MAX_TOKENS`
+  (2048) for `gen_aliases.py`, `gen_intents.py` and `enrich.py` ([PIPELINE.md](PIPELINE.md#llm-provider)). Unset, the
+  scripts behave as before.
 - **After deploying**: see [DEPLOY.md](DEPLOY.md#upgrading-to-m51). One migration (`search_logs.intent_filled`), a
   rebuild for the `normalized_hints` column (with or without `--enrich`). An old bundle keeps working: no hints.
 

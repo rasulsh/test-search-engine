@@ -97,15 +97,23 @@ Skip this step to build without enrichment hints. With it, an LLM proposes up to
 product ([PIPELINE.md](PIPELINE.md#enrichment)). The answers are kept in a **cache on Google Drive**, so the next build
 only asks for new or renamed products and a disconnected session loses nothing that was already paid for.
 
-1. Add the LLM settings as Colab **secrets** (key icon in the left bar; never type the key into a cell):
-   `ALIAS_LLM_BASE_URL` (an OpenAI-compatible endpoint, e.g. `https://api.openai.com/v1`), `ALIAS_LLM_MODEL` and
-   `ALIAS_LLM_API_KEY`, each with "Notebook access" on.
-2. Mount Drive and load the secrets into the environment (one cell):
+1. Add the LLM settings as Colab **secrets** (key icon in the left bar; never type the key into a cell), each with
+   "Notebook access" on: `ALIAS_LLM_API_KEY` always; for an OpenAI-compatible endpoint also `ALIAS_LLM_BASE_URL`
+   (e.g. `https://api.openai.com/v1`) and `ALIAS_LLM_MODEL`. For the Claude API only the key is a secret: the
+   provider and model are set in the cell below ([PIPELINE.md](PIPELINE.md#llm-provider)).
+2. Mount Drive and load the settings into the environment (one cell). Claude API:
    ```python
    from google.colab import drive, userdata
    import os
    drive.mount('/content/drive')
    os.makedirs('/content/drive/MyDrive/search-enrich', exist_ok=True)
+   os.environ['ALIAS_LLM_PROVIDER'] = 'anthropic'
+   os.environ['ALIAS_LLM_MODEL'] = 'claude-sonnet-5-5'   # or 'claude-opus-5-5'
+   os.environ['ALIAS_LLM_API_KEY'] = userdata.get('ALIAS_LLM_API_KEY')
+   # os.environ['ALIAS_LLM_MAX_TOKENS'] = '4096'         # only if replies come back cut
+   ```
+   OpenAI-compatible endpoint instead (replace the last four lines):
+   ```python
    for name in ('ALIAS_LLM_BASE_URL', 'ALIAS_LLM_MODEL', 'ALIAS_LLM_API_KEY'):
        os.environ[name] = userdata.get(name)
    ```

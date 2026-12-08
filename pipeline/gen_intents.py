@@ -3,7 +3,7 @@
     python pipeline/gen_intents.py --queries-file zero.csv --categories categories.json
         [--tags tags.txt] [--out intent_map.generated.json] [--limit N]
 
-Asks an OpenAI-compatible LLM (the ALIAS_LLM_* settings of gen_aliases.py) which
+Asks an LLM (the ALIAS_LLM_* settings of gen_aliases.py) which
 of the shop's categories and tags each zero- or low-result query means, and
 writes CANDIDATES in the intent map format ({"<key>": {"category_ids": [..],
 "tags": [..]}}) for the admin panel's intent page ("Import candidates"), where
@@ -141,10 +141,10 @@ def main(argv: list[str] | None = None, client: gen_aliases.LLMClient | None = N
     if args.limit:
         queries = queries[:args.limit]
     if client is None:
-        if not all(settings[k] for k in ("base_url", "model", "api_key")):
-            parser.error("set ALIAS_LLM_BASE_URL, ALIAS_LLM_MODEL and ALIAS_LLM_API_KEY")
-        client = gen_aliases.openai_client(settings["base_url"], settings["model"],
-                                           settings["api_key"])
+        try:
+            client = gen_aliases.client_from_settings(settings)
+        except ValueError as exc:
+            parser.error(str(exc))
     candidates = generate(queries, categories, tags, client, settings["batch_size"])
     Path(args.out).write_text(
         json.dumps(candidates, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

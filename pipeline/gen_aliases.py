@@ -5,9 +5,10 @@
     python pipeline/gen_aliases.py --queries-file zero.csv [--csv export.csv]
     python pipeline/gen_aliases.py --merge [aliases.generated.json]
 
-Step 1 asks an OpenAI-compatible LLM for the Persian spellings shoppers type
-for each distinct English brand / title_en (and optional zero-result queries)
-and writes CANDIDATES to aliases.generated.json for human review. With
+Step 1 asks an LLM (an OpenAI-compatible endpoint or the Claude API, chosen by
+ALIAS_LLM_PROVIDER) for the Persian spellings shoppers type for each distinct
+English brand / title_en (and optional zero-result queries) and writes
+CANDIDATES to aliases.generated.json for human review. With
 --queries-file (M36) it also takes the zero-result queries exported by
 server/tools/logs-export.php (--grouped CSV, a normalized_q column) and asks the
 model for the other forms of each (official English name, other Persian
@@ -36,6 +37,8 @@ import csv
 import importlib.util
 import json
 import re
+import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -148,6 +151,81 @@ def openai_client(base_url: str, model: str, api_key: str, timeout: int = 120) -
         return str(data["choices"][0]["message"]["content"])
 
     return call
+
+
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+ANTHROPIC_VERSION = "2023-06-01"
+# 429 rate limited, 529 overloaded: worth waiting for; anything else is raised at once.
+_RETRY_STATUS = (429, 529)
+_MAX_RETRY_WAIT = 120.0
+
+
+def _retry_wait(error: urllib.error.HTTPError, attempt: int) -> float:
+    """The server's retry-after (seconds) when it sends one, else 2, 4, 8.. s."""
+    header = error.headers.get("retry-after") if error.headers else None
+    try:
+        wait = float(header) if header is not None else 2.0 ** (attempt + 1)
+    except ValueError:  # an HTTP date: not worth parsing for a prep-time script
+        wait = 2.0 ** (attempt + 1)
+    return min(max(wait, 0.0), _MAX_RETRY_WAIT)
+
+
+def anthropic_client(
+    model: str,
+    api_key: str,
+    max_tokens: int = 2048,
+    timeout: int = 120,
+    retries: int = 4,
+    sleep: Callable[[float], None] = time.sleep,
+) -> LLMClient:
+    """Minimal Claude Messages API client (stdlib only, fixed endpoint). No temperature,
+    top_p or thinking setting is sent: the model's defaults apply. Retries HTTP 429 / 529
+    up to `retries` times, honouring retry-after; returns the first text block."""
+
+    def call(system: str, user: str) -> str:
+        body = json.dumps({
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+        }).encode("utf-8")
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": ANTHROPIC_VERSION,
+            "content-type": "application/json",
+        }
+        for attempt in range(retries + 1):
+            request = urllib.request.Request(ANTHROPIC_URL, data=body, headers=headers)
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+                    data = json.loads(response.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as error:
+                if error.code not in _RETRY_STATUS or attempt >= retries:
+                    raise
+                sleep(_retry_wait(error, attempt))
+        for block in data.get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "text":
+                return str(block.get("text", ""))
+        raise ValueError(f"no text in the reply (stop_reason {data.get('stop_reason')})")
+
+    return call
+
+
+def client_from_settings(settings: dict[str, Any]) -> LLMClient:
+    """The client the ALIAS_LLM_* settings name; ValueError says which variable is missing."""
+    provider = str(settings.get("provider") or "openai").strip().lower()
+    if provider == "anthropic":
+        if not (settings["model"] and settings["api_key"]):
+            raise ValueError("set ALIAS_LLM_MODEL and ALIAS_LLM_API_KEY "
+                             "(ALIAS_LLM_PROVIDER=anthropic)")
+        return anthropic_client(settings["model"], settings["api_key"],
+                                int(settings.get("max_tokens") or 2048))
+    if provider != "openai":
+        raise ValueError(f"ALIAS_LLM_PROVIDER must be openai or anthropic, not {provider!r}")
+    if not all(settings[k] for k in ("base_url", "model", "api_key")):
+        raise ValueError("set ALIAS_LLM_BASE_URL, ALIAS_LLM_MODEL and ALIAS_LLM_API_KEY")
+    return openai_client(settings["base_url"], settings["model"], settings["api_key"])
 
 
 def parse_reply(text: str) -> dict[str, list[Any]]:
@@ -323,10 +401,10 @@ def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
     if not args.csv and not args.queries_file:
         parser.error("--csv or --queries-file is required unless --merge is given")
     if client is None:
-        missing = [k for k in ("base_url", "model", "api_key") if not settings[k]]
-        if missing:
-            parser.error("set ALIAS_LLM_BASE_URL, ALIAS_LLM_MODEL and ALIAS_LLM_API_KEY")
-        client = openai_client(settings["base_url"], settings["model"], settings["api_key"])
+        try:
+            client = client_from_settings(settings)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     names: list[str] = []
     groups: list[list[str]] = []

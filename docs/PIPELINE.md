@@ -70,7 +70,7 @@ Since M45 the file also carries `"used": [product ids]` (optional, sorted): the 
 must equal `meta.count`, and the versions in `meta.json` must match the code's).
 
 <a id="enrichment"></a>**Product enrichment (M51, optional).** `pipeline/enrich.py --csv export.csv --cache PATH [--limit N]
-[--dry-run]` asks an OpenAI-compatible LLM (the `ALIAS_LLM_*` settings of `gen_aliases.py`) for up to 8 short Persian
+[--dry-run]` asks an LLM (the `ALIAS_LLM_*` settings of `gen_aliases.py`, see [LLM provider](#llm-provider)) for up to 8 short Persian
 words a shopper might type for each product that are **not** already in its text (`کامیونی` for a truck simulator).
 The prompt is `pipeline/enrich_prompt.txt` (Persian only, no invented brand or product, no generic shop words,
 nothing when unsure, strict JSON); the script keeps only hints in Persian script without Latin letters, at most 3
@@ -114,6 +114,25 @@ way first, then the tail of the specs. With the real e5 tokenizer a
 on a digit-heavy worst case, under the model's 512. It is embedded from
 **raw** text (not the keyword-normalized text), so the VPS can embed the raw
 query without re-implementing the normalizer.
+
+<a id="llm-provider"></a>**LLM provider (offline scripts).** `gen_aliases.py`, `gen_intents.py` and `enrich.py` share one
+client, chosen by `ALIAS_LLM_PROVIDER` ([CONFIGURATION.md](CONFIGURATION.md#alias-generator-offline-m25)):
+
+- `openai` (default, unchanged): any OpenAI-compatible `/chat/completions` at `ALIAS_LLM_BASE_URL`.
+- `anthropic`: the Claude Messages API, stdlib `urllib`, no SDK. `POST https://api.anthropic.com/v1/messages` (fixed:
+  `ALIAS_LLM_BASE_URL` is ignored) with `x-api-key: $ALIAS_LLM_API_KEY`, `anthropic-version: 2023-06-01`,
+  `content-type: application/json`; body `{model, max_tokens, system, messages: [{role: user}]}` with `max_tokens` from
+  `ALIAS_LLM_MAX_TOKENS` (2048). No `temperature`, `top_p` or `thinking` is sent, so the model's defaults apply. The
+  text of the first `text` content block is the reply; a reply with none (`stop_reason` `max_tokens` or `refusal`)
+  raises, which `enrich.py` retries per batch and the other two scripts report. HTTP 429 (rate limited) and 529
+  (overloaded) are retried up to 4 times, waiting `retry-after` seconds when the server sends it, else 2, 4, 8, 16 s
+  (never more than 120 s); any other HTTP error is raised at once. Model ids, e.g. `claude-opus-5-5` or
+  `claude-sonnet-5-5`.
+
+```bash
+export ALIAS_LLM_PROVIDER=anthropic ALIAS_LLM_MODEL=claude-sonnet-5-5   # the key in ALIAS_LLM_API_KEY, never committed
+python pipeline/enrich.py --csv export.csv --cache enrich_cache.json --limit 50
+```
 
 ## Where to build (GPU)
 

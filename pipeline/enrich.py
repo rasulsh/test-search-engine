@@ -2,7 +2,7 @@
 
     python pipeline/enrich.py --csv export.csv --cache enrich_cache.json [--limit N] [--dry-run]
 
-Asks an OpenAI-compatible LLM (the ALIAS_LLM_* settings of gen_aliases.py) for
+Asks an LLM (the ALIAS_LLM_* settings of gen_aliases.py) for
 up to ENRICH_MAX_HINTS short Persian words a shopper might type for each product
 that are not already in its text ("کامیونی" for a truck simulator). The answers
 go to a JSON cache, written after every batch, so a crash or a rerun never asks
@@ -270,11 +270,12 @@ def main(
               f"(limit applied: {len(todo)} to ask) in {batches} batches; nothing written")
         return 0
     if client is None:
-        if not all(llm[k] for k in ("base_url", "model", "api_key")):
-            parser.error("set ALIAS_LLM_BASE_URL, ALIAS_LLM_MODEL and ALIAS_LLM_API_KEY")
         import gen_aliases
 
-        client = gen_aliases.openai_client(llm["base_url"], llm["model"], llm["api_key"])
+        try:
+            client = gen_aliases.client_from_settings(llm)
+        except ValueError as exc:
+            parser.error(str(exc))
     stats = enrich(todo, args.cache, client, settings, sleep)
     cached = len(products) - len([p for p in products if product_key(p) not in cache])
     print(f"done: {stats['enriched']} products enriched, {stats['empty'] + cached} skipped "

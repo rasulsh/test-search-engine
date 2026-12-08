@@ -46,12 +46,16 @@ def load() -> dict[str, Any]:
             "fp16": os.getenv("SEARCH_EMBED_FP16", "auto"),
             "batch_size": int(os.getenv("SEARCH_EMBED_BATCH_SIZE", "16")),
         },
-        # Offline alias generator (gen_aliases.py, docs/ALIASES.md): any
-        # OpenAI-compatible chat endpoint. Never read at search time.
+        # Offline LLM scripts (gen_aliases.py, gen_intents.py, enrich.py;
+        # docs/PIPELINE.md#llm-provider). Never read at search time.
         "alias_llm": {
+            # openai (any OpenAI-compatible /chat/completions) or anthropic (the Claude
+            # Messages API, fixed endpoint: base_url is ignored).
+            "provider": os.getenv("ALIAS_LLM_PROVIDER", "openai"),
             "base_url": os.getenv("ALIAS_LLM_BASE_URL", ""),
             "model": os.getenv("ALIAS_LLM_MODEL", ""),
             "api_key": os.getenv("ALIAS_LLM_API_KEY", ""),
+            "max_tokens": int(os.getenv("ALIAS_LLM_MAX_TOKENS", "2048")),
             "batch_size": int(os.getenv("ALIAS_LLM_BATCH_SIZE", "40")),
             "max_variants": int(os.getenv("ALIAS_MAX_VARIANTS", "4")),
             "max_variant_chars": int(os.getenv("ALIAS_MAX_VARIANT_CHARS", "40")),

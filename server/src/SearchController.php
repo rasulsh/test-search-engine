@@ -51,6 +51,11 @@ use Throwable;
  * `intentFillMinResults` products, their products are appended after the ranked rows (the intent fill),
  * ordered by category priority, stock and popularity. Without the semantic tier the category priority
  * reorders the keyword hits within their match band, as the hybrid ranker's factor would.
+ *
+ * Category intent (M52, off by default): the VPS also returns the category centroids nearest the query. When the
+ * first scores at least `categoryIntentMinScore` and leads the second by at least `categoryIntentMargin`, that
+ * category joins the query's intent exactly as an intent-map category would (match boost after the floor, intent
+ * fill), unless the owner's category priority lowers it (factor < 1) or the bundle does not know the id.
  */
 final class SearchController
 {
@@ -87,6 +92,8 @@ final class SearchController
     private bool $reachedVps = false;
     /** Intent fill (M51): fewer final products than this get the intent map's products appended; 0 = off. */
     private int $intentFillMinResults = 0;
+    /** Category intent from the VPS centroids (M52); null = off. */
+    private ?array $categoryIntent = null;
 
     /**
      * @param callable(): Speller $spellerFactory Built lazily (a catalog scan),
@@ -153,6 +160,16 @@ final class SearchController
     public function withIntentFill(int $minResults): self
     {
         $this->intentFillMinResults = max(0, $minResults);
+
+        return $this;
+    }
+
+    /**
+     * The category intent from the VPS's category centroids (M52, search.category_intent_*): off unless $enabled.
+     */
+    public function withCategoryIntent(bool $enabled, float $minScore, float $margin): self
+    {
+        $this->categoryIntent = $enabled ? ['min_score' => $minScore, 'margin' => max(0.0, $margin)] : null;
 
         return $this;
     }
@@ -304,7 +321,10 @@ final class SearchController
                 . ($priority['version'] === '' ? '' : ':p' . $priority['version'])
                 . ($intentVersion === '' ? '' : ':i' . $intentVersion)
                 . ((string) $search['hint_blocklist'] === ''
-                    ? '' : ':h' . substr(md5((string) $search['hint_blocklist']), 0, 8)),
+                    ? '' : ':h' . substr(md5((string) $search['hint_blocklist']), 0, 8))
+                . (!(bool) $search['category_intent_enabled'] ? '' : ':c' . substr(md5(json_encode([
+                    (float) $search['category_intent_min_score'], (float) $search['category_intent_margin'],
+                ])), 0, 8)),
             (int) $search['query_max_chars'],
             (int) $search['query_max_tokens'],
             (int) $search['result_cap'],
@@ -317,7 +337,12 @@ final class SearchController
             ) : null
         );
 
-        $controller->withCategories($categories)->withIntentFill((int) $search['intent_fill_min_results']);
+        $controller->withCategories($categories)->withIntentFill((int) $search['intent_fill_min_results'])
+            ->withCategoryIntent(
+                (bool) $search['category_intent_enabled'],
+                (float) $search['category_intent_min_score'],
+                (float) $search['category_intent_margin']
+            );
 
         return $record
             ? $controller->withCallLog(new VpsCallLog($pdo, (int) $config['vps']['log_retention_days']))
@@ -508,6 +533,11 @@ final class SearchController
         $semantic = $this->semantic($boostQuery, $normalized);
         $this->reachedVps = $semanticOn && $normalized !== '';
         $timing['vector'] = $semanticOn && $normalized !== '' ? self::elapsedMs($stage) : null;
+        // M52: the category nearest the query by meaning joins the intent (boost + fill), when confident enough.
+        $categoryIntent = $semantic === null ? null : $this->categoryIntent();
+        if ($categoryIntent !== null && $categoryIntent['accepted']) {
+            $intent = self::withCentroidCategory($intent, (int) $categoryIntent['id'], $categoryIntent['name']);
+        }
         $recognized = $this->recognizeEntities($boostQuery);
         $entityInfo = null;
         if ($semantic !== null) {
@@ -582,7 +612,10 @@ final class SearchController
                 $semantic !== null,
                 $explanation,
                 $entityInfo,
-                ['intent' => $intent, 'filled' => $filled, 'factors' => $keywordFactors, 'query' => $boostQuery]
+                [
+                    'intent' => $intent, 'filled' => $filled, 'factors' => $keywordFactors, 'query' => $boostQuery,
+                    'category_intent' => $categoryIntent,
+                ]
             );
         }
 
@@ -1047,7 +1080,9 @@ final class SearchController
      */
     private function intentFor(string $query): array
     {
-        $none = ['categories' => [], 'tags' => [], 'category_ids' => [], 'keys' => [], 'unknown' => []];
+        $none = [
+            'categories' => [], 'tags' => [], 'category_ids' => [], 'keys' => [], 'unknown' => [], 'centroid' => null,
+        ];
         if ($this->intentMap === null || $query === '') {
             return $none;
         }
@@ -1067,7 +1102,70 @@ final class SearchController
             'category_ids' => array_values(array_unique(array_merge($resolved['category_ids'], $known['ids']))),
             'keys' => $resolved['keys'],
             'unknown' => $known['unknown'],
+            'centroid' => null,
         ];
+    }
+
+    /**
+     * The VPS's nearest category centroids judged against the thresholds (M52); null when the feature is off.
+     * `accepted` is true when the first category passes all of: score >= min_score, lead over the second >= margin
+     * (a single category has no rival), known to the bundle's categories.json, category priority factor >= 1.
+     *
+     * @return array{accepted: bool, reason: string, id: ?int, name: ?string, score: ?float, margin: ?float,
+     *     min_score: float, min_margin: float, candidates: list<array{id: int, score: float, name: string}>}|null
+     *     reason: ok, no_categories, below_min_score, small_margin, unknown_category, demoted
+     */
+    private function categoryIntent(): ?array
+    {
+        if ($this->categoryIntent === null || $this->vps === null) {
+            return null;
+        }
+        $candidates = [];
+        foreach ($this->vps->categories() as $category) {
+            $candidates[] = $category + ['name' => $this->categories?->names([$category['id']])[0] ?? ''];
+        }
+        $first = $candidates[0] ?? null;
+        $margin = $first === null ? null : (isset($candidates[1]) ? $first['score'] - $candidates[1]['score'] : null);
+        $reason = match (true) {
+            $first === null => 'no_categories',
+            $first['score'] < $this->categoryIntent['min_score'] => 'below_min_score',
+            $margin !== null && $margin < $this->categoryIntent['margin'] => 'small_margin',
+            $this->categories === null || !$this->categories->has($first['id']) => 'unknown_category',
+            $this->ranker !== null && $this->ranker->categoryFactor([$first['id']]) < 1.0 => 'demoted',
+            default => 'ok',
+        };
+
+        return [
+            'accepted' => $reason === 'ok',
+            'reason' => $reason,
+            'id' => $first['id'] ?? null,
+            'name' => $first === null ? null : $first['name'],
+            'score' => $first === null ? null : round($first['score'], 4),
+            'margin' => $margin === null ? null : round($margin, 4),
+            'min_score' => $this->categoryIntent['min_score'],
+            'min_margin' => $this->categoryIntent['margin'],
+            'candidates' => array_map(static fn (array $c): array => [
+                'id' => $c['id'], 'score' => round($c['score'], 4), 'name' => $c['name'],
+            ], $candidates),
+        ];
+    }
+
+    /**
+     * The intent with the centroid's category added (M52): by id for the intent fill, by name for the Ranker's
+     * category match boost: the same two paths an intent-map category takes.
+     *
+     * @param array<string, mixed> $intent intentFor()
+     * @return array<string, mixed>
+     */
+    private static function withCentroidCategory(array $intent, int $id, ?string $name): array
+    {
+        $intent['category_ids'] = array_values(array_unique([...$intent['category_ids'], $id]));
+        if ($name !== null && $name !== '') {
+            $intent['categories'] = array_values(array_unique([...$intent['categories'], $name]));
+        }
+        $intent['centroid'] = $id;
+
+        return $intent;
     }
 
     /**
@@ -1101,7 +1199,7 @@ final class SearchController
         $need = $effectiveLimit - count($productIds);
         if (
             $this->intentFillMinResults === 0 || count($productIds) >= $this->intentFillMinResults
-            || $intent['keys'] === [] || $need <= 0
+            || ($intent['keys'] === [] && ($intent['centroid'] ?? null) === null) || $need <= 0
         ) {
             return [];
         }
@@ -1162,8 +1260,9 @@ final class SearchController
      * @param array<int, array<string, mixed>>|null $scored hybrid detail per id
      * @param array<string, mixed>|null $entityInfo the brands / platforms recognized (M44)
      * @param array{intent?: array<string, mixed>, filled?: list<array<string, mixed>>, factors?: array<int, float>,
-     *     query?: string} $m51 the intent map's answer, the intent-fill rows, the keyword-only category factors
-     *     and the query the hints are matched against
+     *     query?: string, category_intent?: ?array<string, mixed>} $m51 the intent map's answer, the intent-fill
+     *     rows, the keyword-only category factors, the query the hints are matched against and the M52 category
+     *     intent verdict
      * @return array<string, mixed>
      */
     private function explain(
@@ -1223,14 +1322,17 @@ final class SearchController
             'tier'     => $hybrid ? Logger::TIER_HYBRID : Logger::TIER_KEYWORD_ONLY,
             'settings' => $this->ranker?->settings(),
             'entities' => $entityInfo,
-            'intent'   => ($intent['keys'] ?? []) === [] ? null : [
+            'intent'   => ($intent['keys'] ?? []) === [] && ($intent['centroid'] ?? null) === null ? null : [
                 'keys'         => $intent['keys'],
+                'centroid'     => $intent['centroid'] ?? null,
                 'category_ids' => $intent['category_ids'],
                 'categories'   => $intent['categories'],
                 'tags'         => $intent['tags'],
                 'fill_min'     => $this->intentFillMinResults,
                 'filled'       => count($filled),
             ],
+            // M52: the VPS's nearest categories and the verdict (null when the feature is off or the VPS was not used).
+            'category_intent' => $m51['category_intent'] ?? null,
             'results'  => $rows,
         ];
     }

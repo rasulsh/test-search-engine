@@ -36,6 +36,7 @@ class Settings:
     default_limit: int
     max_limit: int
     max_query_chars: int
+    query_cache_size: int
 
 
 def load(env: Mapping[str, str] = os.environ) -> Settings:
@@ -51,7 +52,8 @@ def load(env: Mapping[str, str] = os.environ) -> Settings:
         model_dir=Path(env.get("VPS_MODEL_DIR", "/opt/search-vectors/model")),
         onnx_file=env.get("VPS_ONNX_FILE", "onnx/model_quantized.onnx"),
         max_tokens=int(env.get("VPS_MAX_TOKENS", "512")),
-        # 0 lets ONNX Runtime use every core.
+        # 0 = every CPU this process may run on (available_cpus()), set explicitly: ONNX
+        # Runtime's own default counts physical cores, which is 1 on many 2 vCPU VPSes.
         threads=int(env.get("VPS_THREADS", "0")),
         vectors_dir=data / "active",
         incoming_dir=data / "incoming",
@@ -61,6 +63,9 @@ def load(env: Mapping[str, str] = os.environ) -> Settings:
         default_limit=int(env.get("VPS_DEFAULT_LIMIT", "100")),
         max_limit=int(env.get("VPS_MAX_LIMIT", "500")),
         max_query_chars=int(env.get("VPS_MAX_QUERY_CHARS", "200")),
+        # Query vectors kept in memory (M52), keyed by the exact text embedded; 0 = off.
+        # About 4 KB each at dim 1024: 5000 entries is about 20 MB.
+        query_cache_size=int(env.get("VPS_QUERY_CACHE_SIZE", "5000")),
     )
     if len(settings.token) < MIN_TOKEN_LENGTH:
         raise ValueError(f"VPS_TOKEN must be set (at least {MIN_TOKEN_LENGTH} characters)")
@@ -70,4 +75,20 @@ def load(env: Mapping[str, str] = os.environ) -> Settings:
         raise ValueError(f"VPS_EMBEDDER must be one of {EMBEDDERS}")
     if settings.dim < 1 or not 1 <= settings.default_limit <= settings.max_limit:
         raise ValueError("VPS_MODEL_DIM and 1 <= VPS_DEFAULT_LIMIT <= VPS_MAX_LIMIT required")
+    if settings.threads < 0 or settings.query_cache_size < 0:
+        raise ValueError("VPS_THREADS and VPS_QUERY_CACHE_SIZE must be 0 or more")
     return settings
+
+
+def available_cpus() -> int:
+    """CPUs this process may run on (its affinity, which a container or taskset narrows)."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def intra_op_threads(settings: Settings) -> int:
+    """The ONNX Runtime intra-op thread count the service uses: VPS_THREADS, or every
+    available CPU when it is 0."""
+    return settings.threads or available_cpus()

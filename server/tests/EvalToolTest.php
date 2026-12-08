@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+// phpcs:disable Generic.Files.LineLength.TooLong -- CLI arguments and assertion messages
+
 namespace App\Tests;
 
 /**
@@ -68,6 +70,27 @@ final class EvalToolTest extends DatabaseTestCase
         self::assertSame(10, $run['k']);
         self::assertSame(1, $run['per_query'][0]['first_rank']);
         self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM search_logs')->fetchColumn(), 'no log row');
+    }
+
+    public function testSetOverridesASearchKeyForThisRunOnly(): void
+    {
+        file_put_contents($this->dir . '/golden.csv', "query,relevant_ids,note\nsony,1009;1011,\n");
+
+        [$code, $out] = $this->cli([
+            '--golden=' . $this->dir . '/golden.csv', '--out-dir=' . $this->dir . '/runs',
+            '--set', 'search.category_intent_enabled=1', '--set', 'search.category_intent_min_score=0.55',
+        ]);
+        self::assertSame(0, $code, $out);
+        self::assertStringContainsString('with search.category_intent_enabled=true search.category_intent_min_score=0.55', $out);
+        $saved = glob($this->dir . '/runs/eval-*.json') ?: [];
+        $run = json_decode((string) file_get_contents($saved[0]), true);
+        self::assertSame(['search.category_intent_enabled' => true, 'search.category_intent_min_score' => 0.55], $run['overrides']);
+
+        foreach (['vps.url=http://x', 'search.no_such_key=1', 'search.category_intent_min_score=high', 'search.top_k'] as $bad) {
+            [$code, $out] = $this->cli(['--golden=' . $this->dir . '/golden.csv', '--no-save', '--set', $bad]);
+            self::assertSame(2, $code, $bad);
+            self::assertStringContainsString('expected search.KEY=VALUE', $out);
+        }
     }
 
     public function testCompareModePrintsRegressions(): void

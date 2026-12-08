@@ -240,6 +240,37 @@ deny-all `.htaccess` ships. Upgrading from M40, in full:
    search keeps serving exactly the aliases it served before. From then on edit aliases in the panel only; editing
    `pipeline/aliases.json` no longer changes the live search.
 
+<a id="upgrading-to-m52"></a>**Upgrading to M52 (category intent from the query embedding, VPS latency).** Deploy M51 first. The cPanel
+side works with the old VPS and the old vectors (no `categories` in the answer = no category intent); the new VPS works
+with the old vectors (no centroid files = `"categories": []`). Steps, in this order:
+1. **cPanel code.** Unzip the new `release.zip` (or copy the changed `server/` files: `public/admin.php`,
+   `src/SearchController.php`, `src/VpsClient.php`, `src/VpsCallLog.php`, `src/VpsCallReport.php`, `src/AdminVpsViews.php`,
+   `src/AdminAliasViews.php`, `src/AdminStatus.php`, `src/AdminViews.php`, `src/AdminSettings.php`, `src/Config.php`,
+   `src/SettingRules.php`, `src/ConfigDoctor.php`, `src/AdminStrings.php`). No `config.php` edit: the three new keys
+   (`search.category_intent_enabled` false, `search.category_intent_min_score` 0.5, `search.category_intent_margin` 0.03)
+   have defaults and are on the settings page. The feature stays **off** until you turn it on there.
+2. **Migration (one, small).** `mysql search_db < db/migrations/2026-12-08_vps_calls_query_cache.sql` (idempotent; adds
+   `vps_calls.vps_query_cache`; rollback `2026-12-08_vps_calls_query_cache.down.sql`; also in `release.zip` under
+   `db/migrations/`). Until it runs, calls are recorded without the column and the VPS page shows no hit / miss split.
+3. **VPS code + env.** Copy the four changed files and restart, exactly as in
+   [vps/README.md](../vps/README.md#upgrading-to-m52-category-centroids-query-cache-threads): `sudo cp
+   vps/search_vectors/{app,config,embedder,store}.py /opt/search-vectors/app/search_vectors/`, set `VPS_THREADS=2` (2 vCPU)
+   or `4` (4 vCPU) in `/etc/search-vectors.env` (optional `VPS_QUERY_CACHE_SIZE`, default 5000), `sudo systemctl restart
+   search-vectors`. No new Python dependency.
+4. **Rebuild the VPS vectors (for the centroids).** No cPanel bundle rebuild is needed (normalization version, schema and
+   the cPanel bundle files are unchanged). The centroids come from the next `release.py` / `build.py --vps-out` run, from
+   the same vectors (no extra embedding pass): upload `vectors.bin`, `vectors.idx`, `meta.json` **and**
+   `category_centroids.bin` / `category_centroids.idx` to the VPS and `POST /reload` (panel: operations -> VPS reload).
+   `/health` and the status page then show `centroids` > 0. The export must carry `category_ids` (M50's `db_export.py`).
+5. **Turn it on and tune.** Run the golden set with and without it first
+   ([EVALUATION.md](EVALUATION.md#tuning-the-category-intent-m52): `run_eval.php --set
+   search.category_intent_enabled=true ...`), then enable it on the settings page (the save flushes the result cache and
+   queues a warm-up, reason `settings`). Check single queries in the tester: the "category intent" rows say why a
+   centroid was taken or not.
+6. **Rollback.** Turn `search.category_intent_enabled` off (instant), or restore the previous release's code: it ignores
+   the `categories` field and the new column (drop it with the `.down.sql` if you want it gone). The previous VPS code
+   ignores the centroid files.
+
 <a id="upgrading-to-m51"></a>**Upgrading to M51 (panel intent map, intent fill, product enrichment).** Deploy M50 first. Steps:
 1. **Code.** Unzip the new `release.zip` (or copy the changed `server/` files: `public/admin.php`, new `src/IntentStore.php`,
    `src/AdminIntents.php`, `src/AdminIntentsViews.php`, and the changed `src/IntentMap.php`, `src/Keyword.php`,

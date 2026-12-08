@@ -10,6 +10,26 @@ holds overrides). A **renamed** key keeps working for two releases (its value is
 config doctor / status page warn with the new name. A **removed** key is ignored; the doctor says why and that the
 line can be deleted. `php server/tools/config-check.php` lists all of it.
 
+## M52 — Category intent from the query embedding, VPS latency
+
+- **Config changes**: **added** `search.category_intent_enabled` = `false`, `search.category_intent_min_score` = `0.5` and
+  `search.category_intent_margin` = `0.03` (all three editable on the settings page; a save that changes one flushes the
+  result cache and flags a warm-up, reason `settings`; the result-cache key also carries the two thresholds while the
+  feature is on). Nothing removed, renamed or re-defaulted.
+- **VPS** (`/etc/search-vectors.env`, not `App\Config`): **added** `VPS_QUERY_CACHE_SIZE` = `5000` (`0` = off).
+  `VPS_THREADS` keeps its default `0`, but `0` now means "every CPU the process may run on", resolved by the service
+  (it used to be ONNX Runtime's own default, the physical core count). Set it explicitly: 2 on a 2 vCPU VPS, 4 on a 4 vCPU one.
+- **Pipeline** (build machine env): **added** `SEARCH_CENTROID_MIN_PRODUCTS` = `20`.
+- **Behaviour**: `build.py --vps-out` / `release.py` also write `category_centroids.bin` / `.idx` (listed with a checksum in
+  the VPS `meta.json`); the VPS validates them on load and `/search-vectors` answers the 3 nearest categories as
+  `categories` (additive; vectors without centroids still load and answer `[]`). With the feature on, cPanel treats the
+  nearest category as an intent category when it passes both thresholds. The VPS caches query vectors, reports
+  `threads`, `centroids` and `query_cache` in `/health`, and sends `X-Vps-Query-Cache`; `vps_calls.vps_query_cache`
+  records it and the panel's VPS page shows the embed time against the whole call and the hit rate per window.
+- **After deploying**: see [DEPLOY.md](DEPLOY.md#upgrading-to-m52). One small migration (`vps_calls.vps_query_cache`);
+  the VPS service code and env change; a rebuild of the VPS vectors for the centroids. An old bundle and old vectors
+  keep working: no centroids = no category intent.
+
 ## M51 — Panel intent map, intent fill, product enrichment
 
 - **Config changes**: **added** `search.intent_fill_min_results` = `5`, `search.hint_weight` = `4.0` and

@@ -148,11 +148,19 @@ Expect, in this order:
 
 ```
 Embedder: BAAI/bge-m3 on cuda, fp16=on, batch_size=16      <- then a progress bar
-Built VPS vectors in /content/vps_vectors: <N> products, BAAI/bge-m3, dim 1024, embedder real
-Built release.zip: <N> products, dim 384, embedder mock, <n> files
+Built VPS vectors in /content/vps_vectors: <N> products, BAAI/bge-m3, dim 1024, embedder real, <c> category centroids
+Built release.zip: <N> products, <n> files
 ```
 
-`<N>` must equal the count you verified in step 7. The embedding takes about 3 minutes on a T4, after a one-time model download on a fresh session. The "dim 384, embedder mock" line is correct: the cPanel bundle's `vectors.bin` is a deterministic mock that `/search` never reads (only its size and checksum are validated on reload); the real vectors are the VPS ones (see [DEPLOY.md](DEPLOY.md#every-catalog-update)).
+`<N>` must equal the count you verified in step 7. `<c>` (M52) is the number of categories with at least
+`SEARCH_CENTROID_MIN_PRODUCTS` (20) products and must be above 0. `0` means the export has no `category_ids` column
+(re-export with the current `db_export.py`, step 0); the build still succeeds and the category intent simply has
+nothing to work with. The centroids cost no extra GPU time (they are averages of the vectors just embedded) and land in
+`vps_vectors/` next to `vectors.bin`, so step 9's zip carries them. To change the threshold:
+`!cd /content/test-search-engine && SEARCH_CENTROID_MIN_PRODUCTS=30 python pipeline/release.py ...`.
+
+The embedding takes about 3 minutes on a T4, after a one-time model download on a fresh session. The cPanel bundle has
+carried no vectors since M42; the real vectors are the VPS ones (see [DEPLOY.md](DEPLOY.md#every-catalog-update)).
 
 **CUDA out of memory:** lower the embedding batch size with `SEARCH_EMBED_BATCH_SIZE` and rerun, for example:
 
@@ -187,7 +195,7 @@ Follow [DEPLOY.md](DEPLOY.md), with both artifacts from the **same** build:
 - `release.zip` → the cPanel host: unzip into `~/search-service/server/` and `curl` the token-protected reload ([DEPLOY.md, step 3](DEPLOY.md#every-catalog-update)).
 - `vps_vectors.zip` → unzip, then rsync the `vps_vectors/` folder to the VPS's `incoming/` and call its `/reload` ([`vps/README.md`](../vps/README.md), "Updating the product vectors").
 
-Then confirm the count on both hosts: `GET /health` on cPanel reports `product_count`, and the VPS `/reload` / `/health` reports `count`; both must equal the number from steps 0 and 7.
+Then confirm the count on both hosts: `GET /health` on cPanel reports `product_count`, and the VPS `/reload` / `/health` reports `count`; both must equal the number from steps 0 and 7. Since M52 the VPS `/reload` and `/health` also report `centroids`, which must equal `<c>` from step 8.
 
 ## Gotchas
 

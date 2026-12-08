@@ -119,6 +119,10 @@ final class AdminStatus
             'count' => $body['count'] ?? null,
             'model' => $body['model'] ?? null,
             'built_at' => $body['built_at'] ?? null,
+            // M52 (absent on an older VPS): category centroids, ONNX threads, the query-vector cache since start.
+            'centroids' => is_int($body['centroids'] ?? null) ? $body['centroids'] : null,
+            'threads' => is_array($body['threads'] ?? null) ? $body['threads'] : null,
+            'query_cache' => is_array($body['query_cache'] ?? null) ? $body['query_cache'] : null,
         ];
     }
 

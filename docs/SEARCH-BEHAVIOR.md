@@ -347,6 +347,30 @@ the map: use the panel page (live at once; the save flushes the result cache and
 `pipeline/gen_intents.py` asks the LLM which of the shop's category ids and tags each query means and writes
 `intent_map.generated.json` for the page's "Import candidates" box ([PIPELINE.md](PIPELINE.md#gen-intents)).
 
+<a id="category-intent"></a>**Category intent from the query embedding (M52, off by default).** The intent map only
+knows the words the owner wrote down. The VPS already holds a vector for the query, so it can also say which
+**category** the query means: the build writes one **centroid** per category with at least
+`SEARCH_CENTROID_MIN_PRODUCTS` (20) products, the L2-normalized mean of that category's product vectors (the very
+vectors `vectors.bin` holds, enriched passages included; no second embedding pass), and `/search-vectors` answers
+the 3 centroids nearest the query (`categories: [{id, score}]`, cosine). With `search.category_intent_enabled` on,
+cPanel takes the **first** of them as an intent category when all of these hold:
+
+- its score is at least `search.category_intent_min_score` (0.5);
+- it leads the second by at least `search.category_intent_margin` (0.03): a query between two categories names
+  neither (a single returned category needs no margin);
+- the bundle's `categories.json` knows the id (an older bundle has no categories: the feature does nothing);
+- the owner did not lower it: a category priority factor below 1.0 (M50) keeps it out.
+
+An accepted category goes down the intent map's own path, nothing new: its name feeds the Ranker's
+`category_match_boost` (after the floor, hybrid answers only) and its id the [intent fill](#intent-fill), ordered by
+category priority, stock and popularity. It adds to the intent-map keys a query names, never replaces them. It only
+exists when the VPS answered (keyword-only answers have none). The debug answer has a `category_intent` object
+(`candidates` with id, score and name, the verdict `accepted` / `reason`: `ok`, `no_categories`, `below_min_score`,
+`small_margin`, `unknown_category`, `demoted`, and the thresholds) and `intent.centroid` (the id taken); the panel's
+tester shows both. Turning it on or changing a threshold on the settings page flushes the result cache and flags a
+warm-up (reason `settings`); the thresholds are also part of the result-cache key. Tune it before turning it on:
+[EVALUATION.md](EVALUATION.md#tuning-the-category-intent-m52).
+
 <a id="category-priority"></a>**Category priority (M50).** The owner gives each category a factor on the panel's
 "اولویت دسته‌ها" page (`?p=categories`): games 1.25, gift cards 1.1, everything else 1.0, for example. The page
 lists the bundle's `categories.json` (id, name, product count) and saves `server/storage/category_priority.json`

@@ -487,7 +487,7 @@ try {
                 header('Content-Type: text/csv; charset=utf-8');
                 header('Content-Disposition: attachment; filename="vps-calls.csv"');
                 $out = fopen('php://output', 'wb');
-                fputcsv($out, VpsCallReport::COLUMNS, ',', '"', '', "\n");
+                fputcsv($out, $calls->columns(), ',', '"', '', "\n");
                 foreach ($calls->export($filters) as $row) {
                     fputcsv($out, array_map([VpsCallReport::class, 'csvCell'], $row), ',', '"', '', "\n");
                 }
@@ -504,6 +504,9 @@ try {
                     'incidents' => $calls->incidents(7),
                     'list' => $calls->rows($filters, (int) ($_GET['page'] ?? 1), $per),
                 ];
+                foreach ([24, 168] as $hours) {
+                    $vpsView['embedding'][$hours] = $calls->embedding($hours);
+                }
                 foreach (['search', 'probe'] as $kind) {
                     $vpsView['hourly'][$kind] = $calls->hourly(7, $kind);
                     foreach ([24, 168] as $hours) {

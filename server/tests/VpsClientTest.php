@@ -80,6 +80,44 @@ final class VpsClientTest extends TestCase
         );
     }
 
+    public function testCategoriesAreParsedSortedAndResetPerSearch(): void
+    {
+        $bodies = [
+            '{"results":[{"product_id":1,"score":0.9}],"categories":[{"id":3,"score":0.41},{"id":8,"score":0.62},'
+            . '{"id":10,"score":0.62}]}',
+            '{"results":[{"product_id":1,"score":0.9}]}',
+        ];
+        $client = new VpsClient('http://vps.test', 't', 300, static function () use (&$bodies): array {
+            return ['status' => 200, 'body' => array_shift($bodies)];
+        });
+
+        self::assertNotNull($client->search('q', 10, 0.4));
+        self::assertSame(
+            [['id' => 8, 'score' => 0.62], ['id' => 10, 'score' => 0.62], ['id' => 3, 'score' => 0.41]],
+            $client->categories(),
+            'best first, ties by id'
+        );
+        self::assertNotNull($client->search('q', 10, 0.4));
+        self::assertSame([], $client->categories(), 'a VPS without centroids sends none');
+    }
+
+    public function testMalformedCategoriesAreDroppedWithoutFailingTheSearch(): void
+    {
+        foreach (
+            [
+                '"x"', '{"id":3,"score":0.5}', '[{"id":"3","score":0.5}]', '[{"id":3}]', '[{"id":0,"score":0.5}]',
+                '[5]', '[{"id":3,"score":0.5},{"id":4,"score":"high"}]',
+            ] as $categories
+        ) {
+            $client = new VpsClient('http://vps.test', 't', 300, static fn (): array => ['status' => 200, 'body' =>
+                '{"results":[{"product_id":1,"score":0.9}],"categories":' . $categories . '}']);
+
+            self::assertSame([['product_id' => 1, 'score' => 0.9]], $client->search('q', 10, 0.4), $categories);
+            self::assertSame('', $client->failure());
+            self::assertSame([], $client->categories(), $categories);
+        }
+    }
+
     /** @return iterable<string, array{0: array{status: int, body: string}|string, 1: string}> */
     public static function failures(): iterable
     {

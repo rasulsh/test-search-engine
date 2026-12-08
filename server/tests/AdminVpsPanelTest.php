@@ -116,6 +116,24 @@ final class AdminVpsPanelTest extends TestCase
         }
     }
 
+    public function testTheEmbeddingCardShowsTheEmbedShareAndTheQueryCacheHitRate(): void
+    {
+        $insert = self::$pdo->prepare('INSERT INTO vps_calls (ts, kind, outcome, duration_ms, timeout_ms, vps_embed_ms, vps_query_cache)'
+            . " VALUES (UTC_TIMESTAMP() - INTERVAL 60 SECOND, 'search', 'ok', :ms, 900, :embed, :cached)");
+        foreach ([[600, 560.0, 0], [30, 0.02, 1], [25, 0.01, 1], [35, 0.03, 1]] as [$ms, $embed, $cached]) {
+            $insert->execute(['ms' => $ms, 'embed' => $embed, 'cached' => $cached]);
+        }
+
+        $page = $this->page('&view=all');
+
+        self::assertStringContainsString('زمان بردارسازی و کش بردار پرسش', $page['body']);
+        self::assertStringContainsString('نرخ کش', $page['body']);
+        self::assertStringContainsString('75%', $page['body'], 'three of four searches reused a query vector');
+        self::assertStringContainsString('<td class="c">560</td>', $page['body'], 'the median embed time of the calls that ran the model');
+        self::assertStringContainsString('کش بردار پرسش', $page['body']);
+        self::assertStringContainsString('از کش', $page['body'], 'the list shows each call\'s cache use');
+    }
+
     public function testAMissingTableSaysWhichMigrationToRunAndStillRenders(): void
     {
         self::$pdo->exec('DROP TABLE vps_calls');
@@ -235,7 +253,7 @@ final class AdminVpsPanelTest extends TestCase
         self::assertStringStartsWith('text/csv; charset=utf-8', $failures['headers']['content-type']);
         self::assertStringContainsString('attachment; filename="vps-calls.csv"', $failures['headers']['content-disposition']);
         $lines = array_values(array_filter(explode("\n", $failures['body'])));
-        self::assertSame('id,ts,kind,outcome,source,http_status,duration_ms,namelookup_ms,connect_ms,appconnect_ms,ttfb_ms,timeout_ms,error,response_bytes,neighbours,request_id,vps_queue_ms,vps_embed_ms,vps_search_ms,vps_took_ms,vps_inflight,normalized_q,sent_differs,sent_hash', $lines[0]);
+        self::assertSame('id,ts,kind,outcome,source,http_status,duration_ms,namelookup_ms,connect_ms,appconnect_ms,ttfb_ms,timeout_ms,error,response_bytes,neighbours,request_id,vps_queue_ms,vps_embed_ms,vps_search_ms,vps_took_ms,vps_inflight,normalized_q,sent_differs,sent_hash,vps_query_cache', $lines[0], 'M52 column last');
         self::assertCount(2, $lines, 'the failures view: the header and the one failure');
         self::assertStringContainsString("\"'=HYPERLINK(\"\"x\"\")\"", $failures['body']);
         self::assertStringContainsString('پلی استیشن', $all['body']);

@@ -549,6 +549,38 @@ final class AdminAliasViews
     }
 
     /**
+     * The category intent from the VPS's category centroids (M52): the nearest categories with their scores, and
+     * whether the first became an intent category (or why not). Nothing when the feature is off.
+     *
+     * @param array<string, mixed>|null $ci the debug breakdown's `category_intent`
+     * @param array<string, mixed> $t
+     */
+    private static function categoryIntentRows(?array $ci, array $t): string
+    {
+        if ($ci === null) {
+            return '';
+        }
+        $c = $t['category_intent'];
+        $list = array_map(
+            static fn (array $row): string => '#' . $row['id'] . ($row['name'] === '' ? '' : ' ' . $row['name'])
+                . ' (' . number_format((float) $row['score'], 3, '.', '') . ')',
+            $ci['candidates']
+        );
+        $verdict = AdminStrings::fill(
+            $c['reasons'][$ci['reason']] ?? $ci['reason'],
+            number_format((float) $ci['min_score'], 3, '.', ''),
+            number_format((float) $ci['min_margin'], 3, '.', ''),
+            $ci['margin'] === null ? '—' : number_format((float) $ci['margin'], 3, '.', '')
+        );
+
+        $ui = AdminStrings::fa()['ui'];
+
+        return '<dt>' . self::e($c['label']) . '</dt><dd><bdi>'
+            . self::e($list === [] ? $ui['none'] : implode($ui['list_sep'], $list)) . '</bdi><div class="note">'
+            . self::e($verdict) . '</div></dd>';
+    }
+
+    /**
      * The brands / platforms the query named (M44) and, when no candidate carries the brand, the brand asked for
      * and not found; nothing when the query named none.
      *
@@ -625,7 +657,8 @@ final class AdminAliasViews
             . self::e($t['tiers'][$tier] ?? $tier) . '</dd><dt>' . self::e($t['did_you_mean']) . '</dt><dd>'
             . $suggestion . '</dd><dt>' . self::e($t['count']) . '</dt><dd>' . AdminViews::num($r['count'])
             . '</dd>' . self::entityRows($r['debug']['entities'] ?? null, $t)
-            . self::intentRows($r['debug']['intent'] ?? null, $t) . '</dl>';
+            . self::intentRows($r['debug']['intent'] ?? null, $t)
+            . self::categoryIntentRows($r['debug']['category_intent'] ?? null, $t) . '</dl>';
 
         $rows = '';
         $show = (int) ($d['show'] ?? self::TESTER_SHOW);

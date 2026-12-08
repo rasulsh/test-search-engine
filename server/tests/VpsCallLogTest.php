@@ -94,6 +94,40 @@ final class VpsCallLogTest extends DatabaseTestCase
         self::assertLessThan(5, $drift, 'ts is UTC');
     }
 
+    public function testTheQueryCacheHeaderIsRecorded(): void
+    {
+        foreach (['hit', 'miss', 'off', null, 'HIT'] as $value) {
+            $this->client(static fn (): array => [
+                'status' => 200, 'body' => '{"results":[]}', 'headers' => $value === null ? [] : ['x-vps-query-cache' => $value],
+            ])->search('laptop', 10, 0.4);
+        }
+
+        self::assertSame(
+            [1, 0, null, null, null],
+            array_map(static fn ($v): ?int => $v === null ? null : (int) $v, array_column($this->rows(), 'vps_query_cache')),
+            'hit, miss; off, an older VPS and anything unexpected are NULL'
+        );
+    }
+
+    public function testATableWithoutTheM52ColumnStillGetsEveryRow(): void
+    {
+        $this->pdo->exec('ALTER TABLE vps_calls DROP COLUMN vps_query_cache');
+        try {
+            $log = new VpsCallLog($this->pdo, 30, 1);
+            $client = (new VpsClient(self::URL, self::TOKEN, 600, static fn (): array => [
+                'status' => 200, 'body' => '{"results":[]}', 'headers' => ['x-vps-query-cache' => 'hit'],
+            ], 45000))->recordTo($log);
+            $client->search('laptop', 10, 0.4);
+            $client->search('phone', 10, 0.4);
+            $log->skipped('disabled', 'tv');
+
+            self::assertSame(['laptop', 'phone', 'tv'], array_column($this->rows(), 'normalized_q'));
+            self::assertSame('', (string) file_get_contents($this->errorLog), 'no error line: the fallback is silent');
+        } finally {
+            $this->pdo->exec('ALTER TABLE vps_calls ADD COLUMN IF NOT EXISTS vps_query_cache TINYINT(1) DEFAULT NULL');
+        }
+    }
+
     public function testTheBodyTookMsIsRecordedAndNonsenseIsNot(): void
     {
         $body = static fn (string $took): callable => static fn (): array => [

@@ -10,8 +10,9 @@ namespace App;
  * audit row holding only the names of the changed keys. Nothing here touches config.php, a credential, the
  * bundle or the result cache: the next request reads settings.json, and the page tells the owner when the
  * result cache is worth flushing. M51: a change to one of {@see REFRESH_KEYS} (the hint blocklist and weight,
- * the intent fill threshold) flushes the result cache and asks for a warm-up itself
- * ({@see AdminOps::refreshResults()}, reason `hint_blocklist` when that key changed, else `settings`).
+ * the intent fill threshold; M52: the category intent switch and thresholds) flushes the result cache and asks
+ * for a warm-up itself ({@see AdminOps::refreshResults()}, reason `hint_blocklist` when that key changed, else
+ * `settings`).
  */
 final class AdminSettings
 {
@@ -22,7 +23,11 @@ final class AdminSettings
     private const AUDIT_BUDGET = 400;
 
     /** Keys whose change refreshes the result cache on save (M51). */
-    public const REFRESH_KEYS = ['search.hint_blocklist', 'search.hint_weight', 'search.intent_fill_min_results'];
+    public const REFRESH_KEYS = [
+        'search.hint_blocklist', 'search.hint_weight', 'search.intent_fill_min_results',
+        // M52: the category intent from the VPS centroids.
+        'search.category_intent_enabled', 'search.category_intent_min_score', 'search.category_intent_margin',
+    ];
 
     private SettingsStore $store;
 

@@ -203,7 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     if vps_dir is not None:
         vps_meta = build.build_vps_vectors(products, vps_dir, vps_config, hints)
         print(f"Built VPS vectors in {vps_dir}: {vps_meta['count']} products, "
-              f"{vps_meta['model']}, dim {vps_meta['dim']}, embedder {vps_meta['embedder']}")
+              f"{vps_meta['model']}, dim {vps_meta['dim']}, embedder {vps_meta['embedder']}, "
+              f"{vps_meta.get('centroids', {}).get('count', 0)} category centroids")
 
     print(f"Built {out.name}: {meta['count']} products, {len(entries)} files")
     print(deploy_help(out, vps_dir))

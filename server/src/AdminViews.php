@@ -21,6 +21,39 @@ final class AdminViews
         return is_numeric($n) ? number_format((float) $n, 0, '.', ',') : (string) $n;
     }
 
+    /**
+     * The M52 /health fields of the status page's VPS card; nothing for a VPS that does not send them.
+     *
+     * @param array<string, mixed> $v AdminStatus::vps()
+     * @param array<string, string> $t
+     * @param callable(string, string): string $row
+     */
+    private static function vpsExtras(array $v, array $t, callable $row): string
+    {
+        $html = '';
+        if (($v['centroids'] ?? null) !== null) {
+            $html .= $row($t['vps_centroids'], self::e(self::num($v['centroids'])));
+        }
+        $threads = $v['threads'] ?? null;
+        if (is_array($threads) && isset($threads['onnx_intra_op'], $threads['cpus'])) {
+            $html .= $row($t['vps_threads'], self::e(self::num($threads['onnx_intra_op']) . ' / '
+                . self::num($threads['cpus'])));
+        }
+        $cache = $v['query_cache'] ?? null;
+        if (is_array($cache)) {
+            $rate = is_numeric($cache['hit_rate'] ?? null) ? round(100 * (float) $cache['hit_rate'], 1) . '%' : '—';
+            $html .= $row($t['vps_qcache'], self::e(($cache['enabled'] ?? false) !== true ? $t['vps_qcache_off']
+                : AdminStrings::fill(
+                    $t['vps_qcache_value'],
+                    self::num((int) ($cache['size'] ?? 0)),
+                    self::num((int) ($cache['capacity'] ?? 0)),
+                    $rate
+                )));
+        }
+
+        return $html;
+    }
+
     /** A stored timestamp: Gregorian as stored (left to right inside the RTL text) with the Jalali date beside it. */
     public static function ts(mixed $value): string
     {
@@ -109,7 +142,7 @@ final class AdminViews
             $cards .= '<dl class="kv">' . $row($t['vps'], $health)
                 . $row($t['vps_count'], $v['count'] === null ? $unknown : self::e(self::num($v['count'])))
                 . $row($t['model'], $v['model'] === null ? $unknown : $ltr($v['model']))
-                . $row($t['built_at'], self::ts($v['built_at'])) . '</dl>';
+                . $row($t['built_at'], self::ts($v['built_at'])) . self::vpsExtras($v, $t, $row) . '</dl>';
         }
         $cards .= '</section>';
 

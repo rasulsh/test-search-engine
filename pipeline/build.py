@@ -41,6 +41,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import phpserialize
 
 import config as pipeline_config
@@ -70,6 +71,9 @@ INPUT_COLUMNS = (
 CATEGORY_SEPARATOR = " | "
 CATEGORY_DISPLAY_SEPARATOR = " / "
 CATEGORIES_FILE = "categories.json"
+# M52: per-category mean vectors for the VPS's category intent, written next to vectors.bin.
+CENTROIDS_BIN = "category_centroids.bin"
+CENTROIDS_IDX = "category_centroids.idx"
 
 # GROUP_CONCAT separator of the `attributes` export column (docs/PIPELINE.md, export).
 ATTRIBUTE_SEPARATOR = " | "
@@ -676,10 +680,52 @@ def build_vps_vectors(
         "checksum": hashlib.sha256(vector_bytes).hexdigest(),
         "embedder": config["embedder"],
     }
+    min_products = int(config["build"].get("centroid_min_products", 20))
+    centroid_ids, centroids = category_centroids(products, vectors, min_products)
+    for name in (CENTROIDS_BIN, CENTROIDS_IDX):
+        # A directory reused from an older build must not keep centroids meta.json does not list.
+        (out / name).unlink(missing_ok=True)
+    if centroid_ids:
+        centroid_bytes = centroids.astype("<f4").tobytes()
+        (out / CENTROIDS_BIN).write_bytes(centroid_bytes)
+        (out / CENTROIDS_IDX).write_text("".join(f"{cid}\n" for cid in centroid_ids),
+                                         encoding="utf-8")
+        meta["centroids"] = {
+            "count": len(centroid_ids),
+            "min_products": min_products,
+            "checksum": hashlib.sha256(centroid_bytes).hexdigest(),
+        }
     (out / "meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     return meta
+
+
+def category_centroids(
+    products: list[dict[str, Any]], vectors: np.ndarray, min_products: int
+) -> tuple[list[int], np.ndarray]:
+    """Category centroids (M52): for every category id holding at least `min_products` products, the
+    L2-normalized mean of their product vectors (the same rows vectors.bin holds: no second
+    embedding pass). Returns the ids, ascending, and a (len(ids), dim) float32 array; a catalog
+    without `category_ids` gives no centroid. A mean of exactly zero (vectors cancelling) is
+    skipped."""
+    rows: dict[int, list[int]] = {}
+    for row, product in enumerate(products):
+        for cid in dict.fromkeys(category_ids(product)):
+            rows.setdefault(cid, []).append(row)
+    ids: list[int] = []
+    means: list[np.ndarray] = []
+    for cid in sorted(rows):
+        if len(rows[cid]) < max(1, min_products):
+            continue
+        mean = vectors[rows[cid]].astype(np.float64).mean(axis=0)
+        norm = float(np.linalg.norm(mean))
+        if norm == 0.0 or not np.isfinite(norm):
+            continue
+        ids.append(cid)
+        means.append((mean / norm).astype(np.float32))
+    dim = vectors.shape[1] if vectors.ndim == 2 else 0
+    return ids, (np.vstack(means) if means else np.zeros((0, dim), dtype=np.float32))
 
 
 def read_hints(cache: str | None, products: list[dict[str, Any]]) -> dict[int, list[str]]:
@@ -736,7 +782,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.vps_out:
         meta = build_vps_vectors(products, args.vps_out, config, hints)
         print(f"Built VPS vectors: {meta['count']} products, {meta['model']}, "
-              f"dim {meta['dim']}, embedder {meta['embedder']}")
+              f"dim {meta['dim']}, embedder {meta['embedder']}, "
+              f"{meta.get('centroids', {}).get('count', 0)} category centroids")
     return 0
 
 

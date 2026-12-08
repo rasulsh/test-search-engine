@@ -92,6 +92,23 @@ final class VpsCallsMigrationTest extends DatabaseTestCase
         self::assertSame('live', $this->pdo->query('SELECT source FROM vps_calls')->fetchColumn(), 'old rows read as live');
     }
 
+    public function testTheM52QueryCacheMigrationIsIdempotentAndReversible(): void
+    {
+        $up = (string) file_get_contents(self::repoRoot() . '/db/migrations/2026-12-08_vps_calls_query_cache.sql');
+        $down = (string) file_get_contents(self::repoRoot() . '/db/migrations/2026-12-08_vps_calls_query_cache.down.sql');
+        $expected = $this->shape();
+        self::assertContains('vps_query_cache tinyint(1) YES', $expected, 'schema.sql has the column');
+        $this->pdo->exec("INSERT INTO vps_calls (kind, outcome) VALUES ('search', 'ok')");
+
+        $this->pdo->exec($down);
+        $this->pdo->exec($down);
+        self::assertNotContains('vps_query_cache tinyint(1) YES', $this->shape());
+        $this->pdo->exec($up);
+        $this->pdo->exec($up);
+        self::assertSame($expected, $this->shape());
+        self::assertSame(1, (int) $this->pdo->query('SELECT COUNT(*) FROM vps_calls')->fetchColumn(), 'rows survive both ways');
+    }
+
     public function testTheTimestampDefaultsToUtc(): void
     {
         $this->pdo->exec("INSERT INTO vps_calls (kind, outcome) VALUES ('probe', 'ok')");

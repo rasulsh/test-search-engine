@@ -140,4 +140,34 @@ final class AdminIntentsRefreshTest extends DatabaseTestCase
         self::assertSame([self::PREFIX . 'b' => '1'], $redis->data);
         self::assertFalse((new WarmQueue($this->storage))->hasFlag());
     }
+
+    public function testACategoryIntentSettingSaveFlushesAndFlagsAWarmUp(): void
+    {
+        $redis = new FakeRedis();
+        $store = new SettingsStore($this->storage . '/settings.json');
+        $settings = new AdminSettings(
+            $this->config(),
+            [],
+            new Audit($this->pdo, 'admin_audit', 180),
+            '203.0.113.5',
+            $store,
+            $this->ops($redis)
+        );
+        foreach (
+            [
+                ['search.category_intent_enabled' => '1'],
+                ['search.category_intent_min_score' => '0.55'],
+                ['search.category_intent_margin' => '0.05'],
+            ] as $change
+        ) {
+            @unlink($this->storage . '/' . WarmQueue::PENDING_FILE);
+            $redis->data = [self::PREFIX . 'a' => '1'];
+            $result = $settings->submit(['v' => $change, 'version' => $store->read()['version']], true);
+
+            self::assertSame('saved', $result['status'], json_encode($result['errors'] ?? []));
+            self::assertTrue($result['cache_flushed'], (string) key($change));
+            self::assertSame([], $redis->data);
+            self::assertSame(['settings'], (new WarmQueue($this->storage))->pending()['reasons']);
+        }
+    }
 }

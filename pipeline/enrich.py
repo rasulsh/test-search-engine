@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 import config as pipeline_config
+from gen_aliases import FatalLLMError, usage_line
 from normalize import normalize
 
 PROMPT_PATH = Path(__file__).with_name("enrich_prompt.txt")
@@ -197,14 +198,23 @@ def enrich(
     settings: dict[str, Any],
     sleep: Callable[[float], None] = time.sleep,
     log: Callable[[str], None] = print,
-) -> dict[str, int]:
+    prices: tuple[float | None, float | None] = (None, None),
+) -> dict[str, Any]:
     """Ask for every product not in the cache, a batch at a time, the cache written after
     each batch. A batch that still fails after `retries` attempts (backoff 2, 4, 8.. s) is
-    counted as failed and asked again on the next run."""
+    counted as failed and asked again on the next run. A FatalLLMError (bad key, model,
+    request, credit or spend limit) stops the run at once: stats["fatal"] holds the message,
+    stats["not_asked"] the products left; everything answered so far is in the cache."""
     cache = read_cache(cache_path)
     todo = [p for p in products if product_key(p) not in cache]
-    stats = {"products": len(products), "cached": len(products) - len(todo), "enriched": 0,
-             "empty": 0, "failed": 0}
+    stats: dict[str, Any] = {"products": len(products), "cached": len(products) - len(todo),
+                             "enriched": 0, "empty": 0, "failed": 0, "not_asked": 0,
+                             "fatal": ""}
+
+    def spent() -> str:
+        line = usage_line(client, *prices)
+        return f"; {line}" if line else ""
+
     system = PROMPT_PATH.read_text(encoding="utf-8")
     size = max(1, int(settings["batch_size"]))
     total = (len(todo) + size - 1) // size
@@ -216,12 +226,18 @@ def enrich(
                 reply = parse_reply(client(system, json.dumps(
                     [prompt_item(p) for p in batch], ensure_ascii=False)))
                 break
+            except FatalLLMError as exc:
+                stats["fatal"] = str(exc)
+                stats["not_asked"] = len(todo) - start
+                log(f"batch {number}/{total}: stopped ({exc}){spent()}")
+                return stats
             except (ValueError, OSError, KeyError) as exc:
                 log(f"batch {number}/{total}: attempt {attempt + 1} failed ({exc})")
                 if attempt < int(settings["retries"]):
                     sleep(float(settings["backoff_seconds"]) * (2 ** attempt))
         if reply is None:
             stats["failed"] += len(batch)
+            log(f"batch {number}/{total}: failed, asked again on the next run{spent()}")
             continue
         found = 0
         for product in batch:
@@ -234,7 +250,7 @@ def enrich(
             found += bool(hints)
             stats["enriched" if hints else "empty"] += 1
         write_cache(cache_path, cache)
-        log(f"batch {number}/{total}: {len(batch)} products, {found} with hints")
+        log(f"batch {number}/{total}: {len(batch)} products, {found} with hints{spent()}")
     return stats
 
 
@@ -276,11 +292,19 @@ def main(
             client = gen_aliases.client_from_settings(llm)
         except ValueError as exc:
             parser.error(str(exc))
-    stats = enrich(todo, args.cache, client, settings, sleep)
+    stats = enrich(todo, args.cache, client, settings, sleep,
+                   prices=(llm.get("price_in"), llm.get("price_out")))
     cached = len(products) - len([p for p in products if product_key(p) not in cache])
-    print(f"done: {stats['enriched']} products enriched, {stats['empty'] + cached} skipped "
-          f"({cached} already cached, {stats['empty']} without a hint), {stats['failed']} failed; "
-          f"cache {args.cache}")
+    spent = usage_line(client, llm.get("price_in"), llm.get("price_out"))
+    print(f"{'stopped' if stats['fatal'] else 'done'}: {stats['enriched']} products enriched, "
+          f"{stats['empty'] + cached} skipped ({cached} already cached, {stats['empty']} without "
+          f"a hint), {stats['failed']} failed, {stats['not_asked']} not asked; cache {args.cache}")
+    if spent:
+        print(f"usage: {spent}")
+    if stats["fatal"]:
+        print(f"error: run stopped, the cache keeps every answer so far; fix this and rerun the "
+              f"same command to resume: {stats['fatal']}", file=_sys.stderr)
+        return 1
     return 1 if stats["failed"] else 0
 
 

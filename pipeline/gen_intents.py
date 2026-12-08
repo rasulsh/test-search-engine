@@ -145,7 +145,11 @@ def main(argv: list[str] | None = None, client: gen_aliases.LLMClient | None = N
             client = gen_aliases.client_from_settings(settings)
         except ValueError as exc:
             parser.error(str(exc))
-    candidates = generate(queries, categories, tags, client, settings["batch_size"])
+    try:
+        candidates = generate(queries, categories, tags, client, settings["batch_size"])
+    except gen_aliases.FatalLLMError as exc:
+        print(f"error: run stopped, nothing written: {exc}", file=_sys.stderr)
+        return 1
     Path(args.out).write_text(
         json.dumps(candidates, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

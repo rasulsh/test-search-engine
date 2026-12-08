@@ -73,7 +73,8 @@ def test_enrich_writes_the_cache_after_every_batch_and_reuses_it(tmp_path: Path)
 
     stats = enrich.enrich(_products(), cache, client, SETTINGS, lambda s: None, logs.append)
 
-    assert stats == {"products": 3, "cached": 0, "enriched": 2, "empty": 1, "failed": 0}
+    assert stats == {"products": 3, "cached": 0, "enriched": 2, "empty": 1, "failed": 0,
+                     "not_asked": 0, "fatal": ""}
     assert client.calls == [["1", "2"], ["3"]]
     assert logs == ["batch 1/2: 2 products, 2 with hints", "batch 2/2: 1 products, 0 with hints"]
     stored = json.loads(cache.read_text(encoding="utf-8"))

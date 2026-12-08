@@ -129,6 +129,53 @@ def batches(names: list[str], size: int) -> list[list[str]]:
 # --- LLM ---------------------------------------------------------------------
 
 
+class FatalLLMError(RuntimeError):
+    """A request that no retry can fix (bad request, key, permission, model id, credit or
+    spend limit): the scripts stop the whole run at once instead of trying the next batch."""
+
+
+# 400 bad request, 401 key, 403 permission, 404 model id or endpoint.
+_FATAL_STATUS = (400, 401, 403, 404)
+_FATAL_HINT = {
+    400: "the request was rejected: check ALIAS_LLM_MODEL, ALIAS_LLM_MAX_TOKENS and "
+         "ALIAS_LLM_EFFORT",
+    401: "the API key was not accepted: check ALIAS_LLM_API_KEY",
+    403: "the API key may not use this model or endpoint",
+    404: "model or endpoint not found: check ALIAS_LLM_MODEL (and ALIAS_LLM_BASE_URL for openai)",
+}
+_BILLING = re.compile(r"credit|billing|spend(?:ing)?[ _]limit", re.IGNORECASE)
+
+
+def _error_message(body: str) -> str:
+    """The API's own error message out of an error body (JSON or plain text), shortened."""
+    try:
+        data = json.loads(body)
+        error = data.get("error") if isinstance(data, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        if message:
+            return str(message)[:300]
+    except json.JSONDecodeError:
+        pass
+    return " ".join(body.split())[:300]
+
+
+def _fatal_or_none(error: urllib.error.HTTPError, api: str) -> FatalLLMError | None:
+    """A FatalLLMError for an HTTP error no retry fixes, else None. Reads the body once
+    (kept on the error as llm_body)."""
+    try:
+        body = error.read().decode("utf-8", "replace")
+    except (OSError, AttributeError):
+        body = ""
+    message = _error_message(body)
+    if _BILLING.search(body):
+        hint = "credit, billing or spend limit: top up or raise the limit, then rerun"
+    elif error.code in _FATAL_STATUS:
+        hint = _FATAL_HINT[error.code]
+    else:
+        return None
+    return FatalLLMError(f"{api} returned HTTP {error.code} ({message or 'no message'}); {hint}")
+
+
 def openai_client(base_url: str, model: str, api_key: str, timeout: int = 120) -> LLMClient:
     """Minimal OpenAI-compatible /chat/completions client (no extra dependency)."""
     url = base_url.rstrip("/") + "/chat/completions"
@@ -146,8 +193,14 @@ def openai_client(base_url: str, model: str, api_key: str, timeout: int = 120) -
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
         })
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-            data = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+                data = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            fatal = _fatal_or_none(error, "the LLM endpoint")
+            if fatal:
+                raise fatal from error
+            raise
         return str(data["choices"][0]["message"]["content"])
 
     return call
@@ -155,7 +208,9 @@ def openai_client(base_url: str, model: str, api_key: str, timeout: int = 120) -
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
-# 429 rate limited, 529 overloaded: worth waiting for; anything else is raised at once.
+# output_config.effort values of the Messages API; "" sends no effort (the model's default).
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+# 429 rate limited, 529 overloaded: worth waiting for; other errors are raised at once.
 _RETRY_STATUS = (429, 529)
 _MAX_RETRY_WAIT = 120.0
 
@@ -170,57 +225,100 @@ def _retry_wait(error: urllib.error.HTTPError, attempt: int) -> float:
     return min(max(wait, 0.0), _MAX_RETRY_WAIT)
 
 
-def anthropic_client(
-    model: str,
-    api_key: str,
-    max_tokens: int = 2048,
-    timeout: int = 120,
-    retries: int = 4,
-    sleep: Callable[[float], None] = time.sleep,
-) -> LLMClient:
-    """Minimal Claude Messages API client (stdlib only, fixed endpoint). No temperature,
-    top_p or thinking setting is sent: the model's defaults apply. Retries HTTP 429 / 529
-    up to `retries` times, honouring retry-after; returns the first text block."""
+class AnthropicClient:
+    """Minimal Claude Messages API client (stdlib only, fixed endpoint), an LLMClient.
 
-    def call(system: str, user: str) -> str:
-        body = json.dumps({
-            "model": model,
-            "max_tokens": max_tokens,
+    Sends {model, max_tokens, system, messages} plus output_config.effort when set; no
+    temperature, top_p or thinking field. Retries HTTP 429 / 529 up to `retries` times,
+    honouring retry-after; raises FatalLLMError on 400 / 401 / 403 / 404 or a credit /
+    billing / spend-limit error. `usage` adds up the input and output tokens of every reply."""
+
+    def __init__(
+        self,
+        model: str,
+        api_key: str,
+        max_tokens: int = 2048,
+        effort: str = "low",
+        timeout: int = 120,
+        retries: int = 4,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.model, self.api_key, self.max_tokens = model, api_key, max_tokens
+        self.effort, self.timeout, self.retries, self.sleep = effort, timeout, retries, sleep
+        self.usage = {"input_tokens": 0, "output_tokens": 0, "requests": 0}
+
+    def __call__(self, system: str, user: str) -> str:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": self.max_tokens,
             "system": system,
             "messages": [{"role": "user", "content": user}],
-        }).encode("utf-8")
+        }
+        if self.effort:
+            payload["output_config"] = {"effort": self.effort}
+        body = json.dumps(payload).encode("utf-8")
         headers = {
-            "x-api-key": api_key,
+            "x-api-key": self.api_key,
             "anthropic-version": ANTHROPIC_VERSION,
             "content-type": "application/json",
         }
-        for attempt in range(retries + 1):
+        for attempt in range(self.retries + 1):
             request = urllib.request.Request(ANTHROPIC_URL, data=body, headers=headers)
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
                     data = json.loads(response.read().decode("utf-8"))
                 break
             except urllib.error.HTTPError as error:
-                if error.code not in _RETRY_STATUS or attempt >= retries:
+                fatal = _fatal_or_none(error, "the Claude API")
+                if fatal:
+                    raise fatal from error
+                if error.code not in _RETRY_STATUS or attempt >= self.retries:
                     raise
-                sleep(_retry_wait(error, attempt))
+                self.sleep(_retry_wait(error, attempt))
+        usage = data.get("usage") if isinstance(data, dict) else None
+        if isinstance(usage, dict):
+            self.usage["input_tokens"] += int(usage.get("input_tokens") or 0)
+            self.usage["output_tokens"] += int(usage.get("output_tokens") or 0)
+        self.usage["requests"] += 1
         for block in data.get("content") or []:
             if isinstance(block, dict) and block.get("type") == "text":
                 return str(block.get("text", ""))
         raise ValueError(f"no text in the reply (stop_reason {data.get('stop_reason')})")
 
-    return call
+
+def anthropic_client(model: str, api_key: str, max_tokens: int = 2048, effort: str = "low",
+                     timeout: int = 120, retries: int = 4,
+                     sleep: Callable[[float], None] = time.sleep) -> AnthropicClient:
+    return AnthropicClient(model, api_key, max_tokens, effort, timeout, retries, sleep)
+
+
+def usage_line(client: Any, price_in: float | None, price_out: float | None) -> str:
+    """'tokens in N / out M' (+ ', est. $X' when both prices are set) for a client that
+    counts usage; '' for one that does not (the openai client)."""
+    usage = getattr(client, "usage", None)
+    if not isinstance(usage, dict):
+        return ""
+    tokens_in, tokens_out = usage["input_tokens"], usage["output_tokens"]
+    line = f"tokens in {tokens_in:,} / out {tokens_out:,}"
+    if price_in is not None and price_out is not None:
+        cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
+        line += f", est. ${cost:,.4f}"
+    return line
 
 
 def client_from_settings(settings: dict[str, Any]) -> LLMClient:
-    """The client the ALIAS_LLM_* settings name; ValueError says which variable is missing."""
+    """The client the ALIAS_LLM_* settings name; ValueError says which variable is wrong."""
     provider = str(settings.get("provider") or "openai").strip().lower()
     if provider == "anthropic":
         if not (settings["model"] and settings["api_key"]):
             raise ValueError("set ALIAS_LLM_MODEL and ALIAS_LLM_API_KEY "
                              "(ALIAS_LLM_PROVIDER=anthropic)")
+        effort = str(settings.get("effort") or "").strip().lower()
+        if effort and effort not in EFFORT_LEVELS:
+            raise ValueError(f"ALIAS_LLM_EFFORT must be one of {', '.join(EFFORT_LEVELS)} "
+                             f"or empty, not {effort!r}")
         return anthropic_client(settings["model"], settings["api_key"],
-                                int(settings.get("max_tokens") or 2048))
+                                int(settings.get("max_tokens") or 2048), effort)
     if provider != "openai":
         raise ValueError(f"ALIAS_LLM_PROVIDER must be openai or anthropic, not {provider!r}")
     if not all(settings[k] for k in ("base_url", "model", "api_key")):
@@ -406,6 +504,17 @@ def main(argv: list[str] | None = None, client: LLMClient | None = None) -> int:
         except ValueError as exc:
             parser.error(str(exc))
 
+    try:
+        return _generate_candidates(args, parser, client, settings)
+    except FatalLLMError as exc:
+        print(f"error: run stopped, nothing written: {exc}", file=_sys.stderr)
+        return 1
+
+
+def _generate_candidates(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, client: LLMClient,
+    settings: dict[str, Any],
+) -> int:
     names: list[str] = []
     groups: list[list[str]] = []
     if args.csv:

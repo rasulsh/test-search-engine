@@ -28,8 +28,9 @@ line can be deleted. `php server/tools/config-check.php` lists all of it.
   hint blocklist.
 - **Offline scripts** (pipeline env, not `App\Config`): `ENRICH_*` (enrich.py), and `ALIAS_LLM_PROVIDER` (`openai`;
   `anthropic` calls the Claude Messages API directly, `ALIAS_LLM_BASE_URL` ignored) with `ALIAS_LLM_MAX_TOKENS`
-  (2048) for `gen_aliases.py`, `gen_intents.py` and `enrich.py` ([PIPELINE.md](PIPELINE.md#llm-provider)). Unset, the
-  scripts behave as before.
+  (2048), `ALIAS_LLM_EFFORT` (`low`) and `ALIAS_LLM_PRICE_IN` / `ALIAS_LLM_PRICE_OUT` (unset) for `gen_aliases.py`,
+  `gen_intents.py` and `enrich.py` ([PIPELINE.md](PIPELINE.md#llm-provider)). Unset, the openai path behaves as before,
+  except that HTTP 400 / 401 / 403 / 404 and credit / billing / spend-limit errors now stop the run at once.
 - **After deploying**: see [DEPLOY.md](DEPLOY.md#upgrading-to-m51). One migration (`search_logs.intent_filled`), a
   rebuild for the `normalized_hints` column (with or without `--enrich`). An old bundle keeps working: no hints.
 

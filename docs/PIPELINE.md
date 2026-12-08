@@ -80,7 +80,9 @@ products are counted as failed and asked again on the next run. The answers go t
 written atomically after **every** batch, keyed by `product_id:sha1(title_fa, title_en, category, brand)`: a crash or
 a rerun never pays for a product twice, and a product whose title, category or brand changed is asked again (its
 old entry is ignored). `--dry-run` only counts; `--limit N` asks at most N uncached products. Every batch prints a
-progress line, the end a summary (enriched, skipped = already cached or no hint, failed; exit 1 when some failed).
+progress line, the end a summary (enriched, skipped = already cached or no hint, failed, not asked; exit 1 when
+some failed or the run stopped on a [fatal error](#llm-provider)), and with the Claude API the token totals and an
+estimated cost.
 Stdlib only. Keep the cache on Google Drive between builds ([TRAINING-COLAB.md](TRAINING-COLAB.md)).
 
 `build.py` / `release.py --enrich CACHE` read the cache's hints of the current products into `normalized_hints`
@@ -121,16 +123,33 @@ client, chosen by `ALIAS_LLM_PROVIDER` ([CONFIGURATION.md](CONFIGURATION.md#alia
 - `openai` (default, unchanged): any OpenAI-compatible `/chat/completions` at `ALIAS_LLM_BASE_URL`.
 - `anthropic`: the Claude Messages API, stdlib `urllib`, no SDK. `POST https://api.anthropic.com/v1/messages` (fixed:
   `ALIAS_LLM_BASE_URL` is ignored) with `x-api-key: $ALIAS_LLM_API_KEY`, `anthropic-version: 2023-06-01`,
-  `content-type: application/json`; body `{model, max_tokens, system, messages: [{role: user}]}` with `max_tokens` from
-  `ALIAS_LLM_MAX_TOKENS` (2048). No `temperature`, `top_p` or `thinking` is sent, so the model's defaults apply. The
-  text of the first `text` content block is the reply; a reply with none (`stop_reason` `max_tokens` or `refusal`)
-  raises, which `enrich.py` retries per batch and the other two scripts report. HTTP 429 (rate limited) and 529
-  (overloaded) are retried up to 4 times, waiting `retry-after` seconds when the server sends it, else 2, 4, 8, 16 s
-  (never more than 120 s); any other HTTP error is raised at once. Model ids, e.g. `claude-opus-5-5` or
-  `claude-sonnet-5-5`.
+  `content-type: application/json`; body `{model, max_tokens, system, messages: [{role: user}], output_config:
+  {effort}}` with `max_tokens` from `ALIAS_LLM_MAX_TOKENS` (2048) and the effort from `ALIAS_LLM_EFFORT` (`low`; one of
+  `low`, `medium`, `high`, `xhigh`, `max`; empty = no `output_config`, the model's default effort). No `temperature`,
+  `top_p` or `thinking` field is sent. The text of the first `text` content block is the reply; a reply with none
+  (`stop_reason` `max_tokens` or `refusal`) raises, which `enrich.py` retries per batch and the other two scripts
+  report. HTTP 429 (rate limited) and 529 (overloaded) are retried up to 4 times, waiting `retry-after` seconds when
+  the server sends it, else 2, 4, 8, 16 s (never more than 120 s). Model ids, e.g. `claude-opus-5-5`,
+  `claude-sonnet-5-5` or `claude-haiku-5-5`.
+
+**Fatal errors.** With either provider, HTTP 400 (bad request: model, `max_tokens` or effort), 401 (key), 403
+(permission) and 404 (model id or endpoint), and any error whose body mentions credit, billing or a spend limit, are
+**fatal**: no retry, the run stops at once with exit code 1 and an English message on stderr naming the HTTP status,
+the API's own message and what to check (never the key). `enrich.py` keeps everything answered so far in the cache
+(rerun the same command after the fix to resume); `gen_aliases.py` and `gen_intents.py` write nothing. Only 429 / 529
+(inside the Claude client) and network errors, 5xx and unreadable replies (`enrich.py`'s per-batch retry and backoff)
+are retried, as before.
+
+**Tokens and cost.** The Claude client adds up `usage.input_tokens` and `usage.output_tokens` of every reply,
+including a reply that is then rejected (it is paid for). `enrich.py` prints the running totals after every batch
+and in the final summary (`usage: tokens in N / out M, est. $X`). The estimate needs both `ALIAS_LLM_PRICE_IN` and
+`ALIAS_LLM_PRICE_OUT` (USD per million input / output tokens); without them only tokens are printed. Example prices
+(check the current price list before relying on them): Claude Sonnet 5.5 `2` / `10`, Claude Haiku 5.5 `0.10` /
+`0.50`, Claude Opus 5.5 `4` / `20`. The openai provider prints no usage.
 
 ```bash
 export ALIAS_LLM_PROVIDER=anthropic ALIAS_LLM_MODEL=claude-sonnet-5-5   # the key in ALIAS_LLM_API_KEY, never committed
+export ALIAS_LLM_EFFORT=low ALIAS_LLM_PRICE_IN=2 ALIAS_LLM_PRICE_OUT=10
 python pipeline/enrich.py --csv export.csv --cache enrich_cache.json --limit 50
 ```
 

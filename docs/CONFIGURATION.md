@@ -279,12 +279,14 @@ The flags `--host/--port/--user/--name/--prefix/--language-id/--out` override th
 
 ## Alias generator (offline, M25)
 
-`ALIAS_LLM_PROVIDER` (`openai`), `ALIAS_LLM_BASE_URL`, `ALIAS_LLM_MODEL`, `ALIAS_LLM_API_KEY`, `ALIAS_LLM_MAX_TOKENS` (2048), `ALIAS_LLM_BATCH_SIZE` (40), `ALIAS_MAX_VARIANTS` (4), `ALIAS_MAX_VARIANT_CHARS` (40), `ALIAS_MAX_NAME_CHARS` (60): used only by `pipeline/gen_aliases.py`, see [ALIASES.md](ALIASES.md). Since M51 `pipeline/gen_intents.py` (intent candidates, batch size `ALIAS_LLM_BATCH_SIZE`) and `pipeline/enrich.py` use the same endpoint, model and key.
+`ALIAS_LLM_PROVIDER` (`openai`), `ALIAS_LLM_BASE_URL`, `ALIAS_LLM_MODEL`, `ALIAS_LLM_API_KEY`, `ALIAS_LLM_MAX_TOKENS` (2048), `ALIAS_LLM_EFFORT` (`low`), `ALIAS_LLM_PRICE_IN` / `ALIAS_LLM_PRICE_OUT` (unset), `ALIAS_LLM_BATCH_SIZE` (40), `ALIAS_MAX_VARIANTS` (4), `ALIAS_MAX_VARIANT_CHARS` (40), `ALIAS_MAX_NAME_CHARS` (60): used only by `pipeline/gen_aliases.py`, see [ALIASES.md](ALIASES.md). Since M51 `pipeline/gen_intents.py` (intent candidates, batch size `ALIAS_LLM_BATCH_SIZE`) and `pipeline/enrich.py` use the same endpoint, model and key.
 
 | env | default | meaning |
 | --- | --- | --- |
-| `ALIAS_LLM_PROVIDER` | `openai` | `openai`: any OpenAI-compatible `/chat/completions` at `ALIAS_LLM_BASE_URL` (Bearer key, `temperature` 0). `anthropic`: the Claude Messages API at the fixed `https://api.anthropic.com/v1/messages` (`ALIAS_LLM_BASE_URL` ignored; headers `x-api-key`, `anthropic-version: 2023-06-01`; no `temperature`, `top_p` or thinking setting sent; HTTP 429 / 529 retried up to 4 times, honouring `retry-after`, else 2, 4, 8, 16 s, at most 120 s a wait) |
-| `ALIAS_LLM_MODEL` | – | e.g. `claude-opus-5-5` or `claude-sonnet-5-5` with `anthropic` |
+| `ALIAS_LLM_PROVIDER` | `openai` | `openai`: any OpenAI-compatible `/chat/completions` at `ALIAS_LLM_BASE_URL` (Bearer key, `temperature` 0). `anthropic`: the Claude Messages API at the fixed `https://api.anthropic.com/v1/messages` (`ALIAS_LLM_BASE_URL` ignored; headers `x-api-key`, `anthropic-version: 2023-06-01`; no `temperature`, `top_p` or thinking setting sent; HTTP 429 / 529 retried up to 4 times, honouring `retry-after`, else 2, 4, 8, 16 s, at most 120 s a wait). Either provider: HTTP 400 / 401 / 403 / 404 and any credit / billing / spend-limit error stop the run at once ([PIPELINE.md](PIPELINE.md#llm-provider)) |
+| `ALIAS_LLM_MODEL` | – | e.g. `claude-opus-5-5`, `claude-sonnet-5-5` or `claude-haiku-5-5` with `anthropic` |
+| `ALIAS_LLM_EFFORT` | `low` | `anthropic` only: sent as `output_config.effort`; one of `low`, `medium`, `high`, `xhigh`, `max`; empty = not sent (the model's default). Another value stops the script before any request. No `thinking` field is ever sent |
+| `ALIAS_LLM_PRICE_IN` / `ALIAS_LLM_PRICE_OUT` | unset | USD per million input / output tokens; with both set `enrich.py` prints an estimated cost beside the token totals. Examples: Sonnet 5.5 `2` / `10`, Haiku 5.5 `0.10` / `0.50`, Opus 5.5 `4` / `20` |
 | `ALIAS_LLM_MAX_TOKENS` | 2048 | `anthropic` only: `max_tokens` per request. A reply that ends without text (`stop_reason` `max_tokens` or `refusal`) is an error the scripts retry or report; raise it when replies come back cut |
 
 ### Product enrichment (offline, M51)

@@ -13,6 +13,19 @@ from typing import Any
 from normalize import NORMALIZATION_VERSION
 
 
+def _price(raw: str) -> float | None:
+    """A USD-per-million-tokens price from the environment: '' = not set."""
+    if not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"ALIAS_LLM_PRICE_IN / _OUT must be a number, not {raw!r}") from None
+    if value < 0:
+        raise ValueError(f"ALIAS_LLM_PRICE_IN / _OUT must not be negative, not {raw!r}")
+    return value
+
+
 def load() -> dict[str, Any]:
     return {
         # The cPanel bundle carries no vectors and no model since M42; /reload checks the
@@ -56,6 +69,11 @@ def load() -> dict[str, Any]:
             "model": os.getenv("ALIAS_LLM_MODEL", ""),
             "api_key": os.getenv("ALIAS_LLM_API_KEY", ""),
             "max_tokens": int(os.getenv("ALIAS_LLM_MAX_TOKENS", "2048")),
+            # anthropic only: output_config.effort (low, medium, high, xhigh, max; "" = not sent).
+            "effort": os.getenv("ALIAS_LLM_EFFORT", "low"),
+            # USD per million input / output tokens, for the cost estimate (unset = tokens only).
+            "price_in": _price(os.getenv("ALIAS_LLM_PRICE_IN", "")),
+            "price_out": _price(os.getenv("ALIAS_LLM_PRICE_OUT", "")),
             "batch_size": int(os.getenv("ALIAS_LLM_BATCH_SIZE", "40")),
             "max_variants": int(os.getenv("ALIAS_MAX_VARIANTS", "4")),
             "max_variant_chars": int(os.getenv("ALIAS_MAX_VARIANT_CHARS", "40")),

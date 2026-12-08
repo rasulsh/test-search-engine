@@ -108,11 +108,19 @@ only asks for new or renamed products and a disconnected session loses nothing t
    drive.mount('/content/drive')
    os.makedirs('/content/drive/MyDrive/search-enrich', exist_ok=True)
    os.environ['ALIAS_LLM_PROVIDER'] = 'anthropic'
-   os.environ['ALIAS_LLM_MODEL'] = 'claude-sonnet-5-5'   # or 'claude-opus-5-5'
+   os.environ['ALIAS_LLM_MODEL'] = 'claude-sonnet-5-5'   # or 'claude-haiku-5-5', 'claude-opus-5-5'
    os.environ['ALIAS_LLM_API_KEY'] = userdata.get('ALIAS_LLM_API_KEY')
+   os.environ['ALIAS_LLM_EFFORT'] = 'low'
+   # USD per million tokens, for the cost estimate: Sonnet 5.5 2 / 10, Haiku 5.5 0.10 / 0.50, Opus 5.5 4 / 20
+   os.environ['ALIAS_LLM_PRICE_IN'] = '2'
+   os.environ['ALIAS_LLM_PRICE_OUT'] = '10'
    # os.environ['ALIAS_LLM_MAX_TOKENS'] = '4096'         # only if replies come back cut
    ```
-   OpenAI-compatible endpoint instead (replace the last four lines):
+   Every batch then prints the running `tokens in / out` and `est. $`. A wrong key, model id or effort, or an empty
+   credit balance / reached spend limit, stops the run at once (`error: run stopped ...`): fix it and rerun the
+   same cell; the cache keeps everything answered so far.
+
+   OpenAI-compatible endpoint instead (replace the seven `os.environ[...]` lines with these two; no usage is printed):
    ```python
    for name in ('ALIAS_LLM_BASE_URL', 'ALIAS_LLM_MODEL', 'ALIAS_LLM_API_KEY'):
        os.environ[name] = userdata.get(name)

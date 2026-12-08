@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from search_vectors import store as store_module
 from search_vectors.app import create_app
+from search_vectors.config import available_cpus
 from search_vectors.embedder import MockEmbedder
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -33,8 +34,14 @@ def served(settings):
 def test_health_is_open_and_reports_vectors(served) -> None:
     response = served.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"ok": True, "model": "BAAI/bge-m3", "dim": DIM, "count": 3,
-                               "built_at": "2026-01-01T00:00:00+00:00"}
+    body = response.json()
+    assert body == {"ok": True, "model": "BAAI/bge-m3", "dim": DIM, "count": 3,
+                    "built_at": "2026-01-01T00:00:00+00:00", "centroids": 0,
+                    "threads": body["threads"], "query_cache": body["query_cache"]}
+    assert body["threads"] == {"onnx_intra_op": available_cpus(), "configured": 0,
+                               "cpus": available_cpus()}
+    assert body["query_cache"] == {"enabled": True, "capacity": 5000, "size": 0, "hits": 0,
+                                   "misses": 0, "hit_rate": None}
 
 
 def test_health_is_503_without_vectors(settings) -> None:
@@ -128,7 +135,7 @@ def test_reload_swaps_and_serves_new_vectors(served, settings) -> None:
     response = served.post("/reload", headers=AUTH)
     assert response.status_code == 200
     assert response.json() == {"ok": True, "count": 1, "model": "BAAI/bge-m3",
-                               "built_at": "2026-02-02T00:00:00+00:00"}
+                               "built_at": "2026-02-02T00:00:00+00:00", "centroids": 0}
     body = served.post("/search-vectors", json={"q": "lg oled tv"}, headers=AUTH).json()
     assert [r["product_id"] for r in body["results"]] == [201]
     assert served.get("/health").json()["count"] == 1
@@ -235,9 +242,11 @@ def test_server_timing_and_inflight_headers_on_search(served) -> None:
 
 
 def test_old_callers_are_unaffected(served) -> None:
-    """No request id, no new headers needed: the body is exactly what it was."""
+    """No request id, no new headers needed: the body is what it was plus the additive
+    `categories` (M52), which a caller that does not know it ignores."""
     body = served.post("/search-vectors", json={"q": "laptop"}, headers=AUTH).json()
-    assert set(body) == {"results", "model", "took_ms"}
+    assert set(body) == {"results", "categories", "model", "took_ms"}
+    assert body["categories"] == []  # vectors without centroids
 
 
 def test_one_structured_log_line_per_request_without_the_query(served, caplog) -> None:
@@ -307,3 +316,90 @@ def test_inflight_counts_concurrent_requests(served, monkeypatch: pytest.MonkeyP
     worker.join(5)
     assert second.headers["x-vps-inflight"] == "2"
     assert first["r"].headers["x-vps-inflight"] == "1"
+
+
+# --- M52: category centroids and the query-vector cache -----------------------------------------
+
+
+def _with_centroids(settings, path=None, ids=(7, 3, 5)) -> None:
+    """Products 101-103 plus centroids: category 7 = product 101's vector, 3 = 102's, 5 = 103's."""
+    vectors = vectors_for(TEXTS)
+    write_vectors(path or settings.vectors_dir, settings, list(TEXTS), vectors,
+                  centroid_ids=list(ids), centroid_vectors=vectors)
+
+
+def test_search_returns_the_three_nearest_categories(settings) -> None:
+    _with_centroids(settings, ids=(7, 3, 5))
+    extra = unit(np.random.default_rng(1).standard_normal((1, DIM)))
+    vectors = np.vstack([vectors_for(TEXTS), extra])
+    write_vectors(settings.vectors_dir, settings, list(TEXTS), vectors_for(TEXTS),
+                  centroid_ids=[7, 3, 5, 9], centroid_vectors=vectors)
+    with TestClient(create_app(settings)) as client:
+        body = client.post("/search-vectors", json={"q": TEXTS[102]}, headers=AUTH).json()
+        assert client.get("/health").json()["centroids"] == 4
+    assert len(body["categories"]) == 3
+    assert body["categories"][0] == {"id": 3, "score": 1.0}
+    scores = [c["score"] for c in body["categories"]]
+    assert scores == sorted(scores, reverse=True)
+    # The same query vector as the product search: the exact product is still the first result.
+    assert body["results"][0]["product_id"] == 102
+
+
+def test_reload_reports_and_serves_centroids(served, settings) -> None:
+    _with_centroids(settings, settings.incoming_dir)
+    reloaded = served.post("/reload", headers=AUTH).json()
+    assert reloaded["ok"] is True and reloaded["centroids"] == 3
+    body = served.post("/search-vectors", json={"q": TEXTS[101]}, headers=AUTH).json()
+    assert body["categories"][0]["id"] == 7
+
+
+def test_query_cache_skips_the_model_on_a_repeat(settings) -> None:
+    write_vectors(settings.vectors_dir, settings, list(TEXTS), vectors_for(TEXTS))
+    calls: list[str] = []
+
+    class Counting(MockEmbedder):
+        def embed(self, texts):
+            calls.extend(texts)
+            return super().embed(texts)
+
+    with TestClient(create_app(settings, Counting(DIM))) as client:
+        first = client.post("/search-vectors", json={"q": "laptop"}, headers=AUTH)
+        again = client.post("/search-vectors", json={"q": "  laptop "}, headers=AUTH)
+        other = client.post("/search-vectors", json={"q": "Laptop"}, headers=AUTH)
+        health = client.get("/health").json()
+    assert calls == ["laptop", "Laptop"]  # the stripped text is the key; case is not folded
+    assert first.headers["x-vps-query-cache"] == "miss"
+    assert again.headers["x-vps-query-cache"] == "hit"
+    assert other.headers["x-vps-query-cache"] == "miss"
+    assert again.json()["results"] == first.json()["results"]
+    assert health["query_cache"] == {"enabled": True, "capacity": 5000, "size": 2, "hits": 1,
+                                     "misses": 2, "hit_rate": 0.3333}
+    assert "x-vps-query-cache" not in client.get("/health").headers
+
+
+def test_query_cache_off(tmp_path) -> None:
+    settings = make_settings(tmp_path, VPS_QUERY_CACHE_SIZE="0")
+    write_vectors(settings.vectors_dir, settings, list(TEXTS), vectors_for(TEXTS))
+    with TestClient(create_app(settings)) as client:
+        for _ in range(2):
+            response = client.post("/search-vectors", json={"q": "laptop"}, headers=AUTH)
+            assert response.headers["x-vps-query-cache"] == "off"
+        stats = client.get("/health").json()["query_cache"]
+    assert stats == {"enabled": False, "capacity": 0, "size": 0, "hits": 0, "misses": 0,
+                     "hit_rate": None}
+
+
+def test_query_cache_is_logged_per_request(served, caplog) -> None:
+    caplog.set_level(logging.INFO, logger="search_vectors")
+    served.post("/search-vectors", json={"q": "laptop"}, headers=AUTH)
+    served.post("/search-vectors", json={"q": "laptop"}, headers=AUTH)
+    served.get("/health")
+    assert [_field(line, "qcache") for line in _req_lines(caplog)] == ["miss", "hit", "-"]
+
+
+def test_threads_setting_is_reported(tmp_path) -> None:
+    settings = make_settings(tmp_path, VPS_THREADS="2")
+    write_vectors(settings.vectors_dir, settings, list(TEXTS), vectors_for(TEXTS))
+    with TestClient(create_app(settings)) as client:
+        threads = client.get("/health").json()["threads"]
+    assert threads == {"onnx_intra_op": 2, "configured": 2, "cpus": available_cpus()}

@@ -35,9 +35,9 @@ All requests and responses are JSON. Every endpoint except `/health` needs
 
 | Method + path | Body | Success | Errors |
 |---|---|---|---|
-| `GET /health` (open) | – | `200 {"ok":true,"model","dim","count","built_at"}` | `503` same shape with `"ok":false` while no vectors are loaded |
-| `POST /search-vectors` | `{"q": "...", "limit"?: int, "min_score"?: float}` | `200 {"results":[{"product_id":int,"score":float}], "model", "took_ms"}` | `401`, `422` (blank `q`, `limit < 1`, `min_score` outside -1..1), `503` no vectors loaded |
-| `POST /reload` | – | `200 {"ok":true,"count","model","built_at"}` | `401`, `409` reload already running, `422 {"ok":false,"error"}` invalid/mismatched upload, `500` disk swap failed |
+| `GET /health` (open) | – | `200 {"ok":true,"model","dim","count","built_at","centroids","threads","query_cache"}` | `503` same shape with `"ok":false` while no vectors are loaded |
+| `POST /search-vectors` | `{"q": "...", "limit"?: int, "min_score"?: float}` | `200 {"results":[{"product_id":int,"score":float}], "categories":[{"id":int,"score":float}], "model", "took_ms"}` | `401`, `422` (blank `q`, `limit < 1`, `min_score` outside -1..1), `503` no vectors loaded |
+| `POST /reload` | – | `200 {"ok":true,"count","centroids","model","built_at"}` | `401`, `409` reload already running, `422 {"ok":false,"error"}` invalid/mismatched upload, `500` disk swap failed |
 
 `/search-vectors`:
 
@@ -51,6 +51,19 @@ All requests and responses are JSON. Every endpoint except `/health` needs
   far-away products. The floor is the request's `min_score` when given (cPanel
   always sends its `search.semantic_min_score`, so the relevance floor is
   tuned in one place), else `VPS_SEMANTIC_MIN_SCORE`.
+- `categories` (M52): the 3 category centroids nearest the same query vector
+  (cosine, best first, ties by id, no floor: cPanel judges them with
+  `search.category_intent_*`). `[]` when the loaded vectors have no centroids.
+  Computing it costs a few hundred dot products, no extra embedding.
+- **Query cache (M52):** the query vector of each text is kept in an in-process
+  LRU (`VPS_QUERY_CACHE_SIZE`, 5000; `0` = off), keyed by the exact text
+  embedded (after trimming, cutting and the prefix; no case folding: cPanel
+  already sends the normalized query). A repeated query skips the model, which
+  is almost all of the call's time on CPU. The answer says
+  `X-Vps-Query-Cache: hit | miss | off`; `/health` reports `query_cache`
+  (`enabled, capacity, size, hits, misses, hit_rate` since the process started).
+  The vectors depend only on the model, so a `/reload` keeps them; a restart
+  empties the cache.
 
 ```bash
 curl -s https://vsearch.example.com/search-vectors \
@@ -69,16 +82,17 @@ simply does not send them (the cPanel page then leaves those columns empty).
 | `X-Request-Id` | request, echoed in the response | the caller's id (1-64 of `A-Za-z0-9._-`), else a generated one |
 | `Server-Timing` | response, `/search-vectors` only | `queue;dur=..., embed;dur=..., search;dur=...` in ms: from arrival to the handler starting (body parse + wait for a worker thread), the query embedding, the cosine top-K |
 | `X-Vps-Inflight` | response, every route | requests in flight when this one arrived (itself included) |
+| `X-Vps-Query-Cache` | response, `/search-vectors` only (M52) | `hit` (the query vector came from the cache, `embed` is then near 0), `miss` (embedded now), `off` (`VPS_QUERY_CACHE_SIZE=0`) |
 
 Every request writes **one** journal line (`journalctl -u search-vectors`), never the query text:
 
 ```
-INFO search_vectors: req id=3f2a... route=/search-vectors method=POST status=200 total_ms=48.12 queue_ms=0.9 embed_ms=40.3 search_ms=4.8 inflight=2 rss_mb=1210.5 load1=0.42
+INFO search_vectors: req id=3f2a... route=/search-vectors method=POST status=200 total_ms=48.12 queue_ms=0.9 embed_ms=40.3 search_ms=4.8 qcache=miss inflight=2 rss_mb=1210.5 load1=0.42
 INFO search_vectors: event=model_loaded ts=2026-11-03T09:00:04.512+00:00 ms=3120.45
 ```
 
 `route` is `/health`, `/search-vectors`, `/reload` or `other`; `-` = not measured (for example `queue_ms` on a 401).
-Lifecycle lines `event=startup`, `model_loaded`, `vectors_loaded` (count, built_at), `vectors_reload` (ok, reason, count)
+Lifecycle lines `event=startup` (with `threads`, `cpus`, `query_cache` since M52), `model_loaded`, `vectors_loaded` (count, built_at), `vectors_reload` (ok, reason, count)
 and `shutdown` carry their own UTC `ts=`. uvicorn's own access log is unchanged, so each request also appears there.
 
 ## Setup (fresh Debian 12 / Ubuntu 22.04+ VPS)
@@ -171,13 +185,36 @@ curl -s https://vsearch.example.com/health
 | `VPS_MODEL`, `VPS_MODEL_REVISION`, `VPS_MODEL_DIM`, `VPS_POOLING`, `VPS_QUERY_PREFIX` | `BAAI/bge-m3`, pinned commit, `1024`, `cls`, empty | Query model identity. **Must equal** `pipeline/config.py` `vps_model` (`SEARCH_VPS_*`); `/reload` rejects vectors whose `meta.json` differs. |
 | `VPS_EMBEDDER` | `onnx` | `mock` only for tests (and only accepts mock-built vectors). |
 | `VPS_MODEL_DIR`, `VPS_ONNX_FILE` | `/opt/search-vectors/model`, `onnx/model_quantized.onnx` | Model location; `onnx/model.onnx` = fp32 build (see "Model parity"). Re-run `setup.sh` after changing the file. |
-| `VPS_MAX_TOKENS`, `VPS_THREADS` | `512`, `0` (all cores) | Tokenizer truncation; ONNX Runtime threads. |
+| `VPS_MAX_TOKENS`, `VPS_THREADS` | `512`, `0` (every available CPU) | Tokenizer truncation; ONNX Runtime intra-op threads ([CPU threads](#cpu-threads)). Set it explicitly: `2` on a 2 vCPU VPS, `4` on a 4 vCPU one. |
+| `VPS_QUERY_CACHE_SIZE` | `5000` | M52: query vectors kept in memory (LRU, about 4 KB each: 5000 ≈ 20 MB); `0` = off. |
 | `VPS_DATA_DIR` | `/var/lib/search-vectors` | Holds `active/`, `incoming/`, `previous/`. |
 | `VPS_SEMANTIC_MIN_SCORE` | `0.5` | Cosine floor for requests without `min_score` (cPanel always sends its own, `search.semantic_min_score`, default 0.4). bge-m3 scores differ from e5's (e5's floor was 0.82); tune on the eval set. On the 6-product fixture, right single-word hits scored 0.42–0.49 (`تلویزیون` → the LG TV 0.42) while wrong ones reached 0.43, and multi-word hits 0.53–0.62: no floor separates short queries, which is why cPanel will fuse with keyword results. |
 | `VPS_DEFAULT_LIMIT` / `VPS_MAX_LIMIT` | `100` / `500` | Result count. |
 | `VPS_MAX_QUERY_CHARS` | `200` | Longer queries are cut. |
 
 After editing: `sudo systemctl restart search-vectors`.
+
+### CPU threads
+
+The query embedding (bge-m3 int8 on CPU) is nearly all of a search call's time: with the VPS's `embed_ms` around 560 ms
+and the `/health` probe at about 20 ms, the network is not the cost. ONNX Runtime splits one query's operators over
+`intra_op_num_threads`. Its own default (what `VPS_THREADS=0` meant before M52) is the number of **physical** cores,
+and a 2 vCPU VPS often reports its two vCPUs as one core with two threads (`lscpu`: `Thread(s) per core: 2`), so the
+model ran on one thread. Since M52 the service resolves `0` itself to every CPU the process may run on
+(`sched_getaffinity`), sets `inter_op_num_threads = 1` (one query at a time), and `/health` shows the result:
+
+```bash
+curl -s https://vsearch.example.com/health | python3 -m json.tool | grep -A3 threads
+# "threads": {"onnx_intra_op": 2, "configured": 0, "cpus": 2}
+nproc; lscpu | grep -E "^CPU\(s\)|Thread|Core"
+```
+
+Recommended: **`VPS_THREADS=2` on a 2 vCPU VPS** and **`VPS_THREADS=4` on a 4 vCPU VPS**, written explicitly in
+`/etc/search-vectors.env` (the value is then the same whatever the hypervisor reports). Do not go above the vCPU count:
+oversubscribed threads only wait for each other. With one worker, two searches arriving together share those CPUs
+(`X-Vps-Inflight` > 1 and a high `queue_ms` show it); on a 4 vCPU VPS that sees many concurrent searches, try `3`
+and compare the panel's VPS page (embedding card) over a day. The query cache (above) removes the model call
+entirely for a repeated query, which is the larger saving for the most searched queries.
 
 ### Keeping the model private
 
@@ -218,7 +255,12 @@ EMBEDDER=real python pipeline/build.py --csv export.csv --vps-out ./vps_vectors
 `./vps_vectors/` holds `vectors.bin` (float32, count × 1024, L2-normalized
 rows), `vectors.idx` (product ids, row order) and `meta.json`
 (`model, revision, dim, pooling, query_prefix, passage_prefix, count, built_at,
-checksum, embedder`). Upload and reload:
+checksum, embedder`). Since M52 it also holds `category_centroids.bin`
+(float32, one L2-normalized mean product vector per category with at least
+`SEARCH_CENTROID_MIN_PRODUCTS` (20) products) and `category_centroids.idx` (one
+category id per line), listed in `meta.json` as
+`"centroids": {"count", "min_products", "checksum"}`; an export without
+`category_ids` gives none. Upload and reload:
 
 ```bash
 rsync -a --delete ./vps_vectors/ root@vps:/var/lib/search-vectors/incoming/
@@ -230,7 +272,9 @@ curl -s -X POST https://vsearch.example.com/reload -H "Authorization: Bearer $VP
 `/reload` first loads and checks **everything** in `incoming/`: model, revision,
 dim, pooling and query prefix against the service config, mock vs real
 embedder, `count` vs file sizes and `vectors.idx` lines, the sha256 checksum,
-unique integer ids, finite values and unit-length rows. Anything wrong → `422`,
+unique integer ids, finite values and unit-length rows, and the same for the
+category centroids when `meta.json` lists them (vectors without centroids still
+load; the service then answers `"categories": []`). Anything wrong → `422`,
 and nothing changes (the old vectors keep serving; `incoming/` is left for
 inspection). Only then it swaps: `active/ → previous/`, `incoming/ → active/`,
 and the in-memory index is replaced by one reference swap, so a search never
@@ -247,6 +291,24 @@ curl -s -X POST .../reload -H "Authorization: Bearer $VPS_TOKEN"
 On start the service serves `active/` (or `previous/` if a swap was interrupted
 between its two renames). Without valid vectors it still starts: `/health` and
 `/search-vectors` answer `503`, and cPanel keeps serving keyword results.
+
+## Upgrading to M52 (category centroids, query cache, threads)
+
+Changed: `search_vectors/app.py`, `config.py`, `embedder.py`, `store.py` (no new dependency). New env key
+`VPS_QUERY_CACHE_SIZE` (default 5000, nothing to add unless you want another size); set `VPS_THREADS` explicitly
+([CPU threads](#cpu-threads)). On the VPS (code in `/opt/search-vectors/app`), from a checkout of this branch:
+
+```bash
+sudo cp vps/search_vectors/{app,config,embedder,store}.py /opt/search-vectors/app/search_vectors/
+sudoedit /etc/search-vectors.env        # VPS_THREADS=2 (2 vCPU) or 4 (4 vCPU); optional VPS_QUERY_CACHE_SIZE=5000
+sudo systemctl restart search-vectors
+journalctl -u search-vectors -n 20 --no-pager | grep event=   # startup threads=2 cpus=2 query_cache=5000
+curl -s https://vsearch.example.com/health                     # "threads", "query_cache", "centroids": 0 until new vectors
+```
+
+The old vectors keep serving after the restart (no centroids: `"categories": []`). Upload the vectors of the next
+build (they carry the centroids) and `POST /reload` as usual; `/health` then shows `centroids` > 0. Rollback: copy the
+previous four files back and restart; the old code ignores the centroid files and the cPanel side works with either.
 
 ## Upgrading for the call log
 

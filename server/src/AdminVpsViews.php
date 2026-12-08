@@ -69,7 +69,8 @@ final class AdminVpsViews
             return $help . '<p class="msg warn" role="status">' . self::e($t['missing']) . '</p>';
         }
 
-        return $help . self::probeCard($d) . self::summary($d['summary']) . self::hourly($d['hourly'])
+        return $help . self::probeCard($d) . self::summary($d['summary']) . self::embedding($d['embedding'] ?? [])
+            . self::hourly($d['hourly'])
             . self::incidents($d['incidents']) . self::calls($d);
     }
 
@@ -150,6 +151,46 @@ final class AdminVpsViews
 
         return '<section class="card"><h2>' . self::e($t['title']) . '</h2><div class="scroll"><table><thead><tr>'
             . $head . '</tr></thead><tbody>' . $body . '</tbody></table></div></section>';
+    }
+
+    /**
+     * M52: embedding time against the whole call, and the VPS query-cache hit rate, per window.
+     *
+     * @param array<int, array<string, mixed>> $embedding hours => VpsCallReport::embedding()
+     */
+    private static function embedding(array $embedding): string
+    {
+        if ($embedding === []) {
+            return '';
+        }
+        $t = AdminStrings::fa()['vps']['embedding'];
+        $windows = AdminStrings::fa()['vps']['summary']['windows'];
+        $keys = ['calls', 'embed_p50', 'embed_p95', 'miss_embed_p50', 'total_p50', 'total_p95', 'embed_share_pct',
+            'hits', 'misses', 'hit_pct'];
+        $head = '<th>' . self::e(AdminStrings::fa()['vps']['summary']['window']) . '</th>';
+        foreach ($keys as $key) {
+            $head .= '<th class="c">' . self::e($t['columns'][$key]) . '</th>';
+        }
+        $body = '';
+        foreach ($embedding as $hours => $e) {
+            $body .= '<tr><td>' . self::e($windows[(string) $hours] ?? $hours) . '</td>';
+            foreach ($keys as $key) {
+                $value = $e[$key] ?? null;
+                $body .= '<td class="c">' . match ($key) {
+                    'embed_p50', 'embed_p95', 'miss_embed_p50' => self::e(
+                        $value === null ? '-' : self::decimal($value)
+                    ),
+                    'total_p50', 'total_p95' => self::ms($value),
+                    'embed_share_pct', 'hit_pct' => self::e($value === null ? '-' : $value . '%'),
+                    default => $value === null ? '-' : AdminViews::num($value),
+                } . '</td>';
+            }
+            $body .= '</tr>';
+        }
+
+        return '<section class="card"><h2>' . self::e($t['title']) . '</h2><p class="note">' . self::e($t['note'])
+            . '</p><div class="scroll"><table><thead><tr>' . $head . '</tr></thead><tbody>' . $body
+            . '</tbody></table></div></section>';
     }
 
     /** @param array<string, list<array{hour: string, counts: array<string, int>}>> $hourly kind => series */
@@ -352,6 +393,8 @@ final class AdminVpsViews
                     'source' => '<td class="c">' . self::e($value) . '</td>',
                     'sent_differs' => '<td class="c">'
                         . self::e(AdminStrings::fa()['ui'][$value ? 'yes' : 'no']) . '</td>',
+                    'vps_query_cache' => '<td class="c">' . self::e($value === null
+                        ? '-' : AdminStrings::fa()['vps']['embedding'][(int) $value === 1 ? 'hit' : 'miss']) . '</td>',
                     'vps_queue_ms', 'vps_embed_ms', 'vps_search_ms', 'vps_took_ms' => '<td class="c">'
                         . self::e($value === null ? '-' : self::decimal($value))
                         . '</td>',

@@ -117,6 +117,17 @@ on a digit-heavy worst case, under the model's 512. It is embedded from
 **raw** text (not the keyword-normalized text), so the VPS can embed the raw
 query without re-implementing the normalizer.
 
+<a id="category-centroids"></a>**Category centroids (M52).** `build.py --vps-out` (and `release.py`) also write
+`category_centroids.bin` (little-endian float32, one row per category, L2-normalized) and `category_centroids.idx` (one
+category id per line, ascending) into the same directory, and list them in its `meta.json` as `"centroids": {"count",
+"min_products", "checksum"}` (sha256 of the `.bin`). A centroid is the normalized mean of the vectors of the products
+whose `category_ids` hold that id, computed from the very rows written to `vectors.bin` (enriched passages included,
+no second embedding pass), for every category with at least `SEARCH_CENTROID_MIN_PRODUCTS` (20) products; a product in
+a parent and a child category counts in both. An export without `category_ids` (before M50) gives no centroid, and a
+rebuild into a directory holding old centroid files removes them. The VPS validates the files on `/reload`
+(`vps/README.md`) and answers the 3 nearest per query; cPanel can use the first as an intent category
+([SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#category-intent)). The build prints `<n> category centroids` on its last line.
+
 <a id="llm-provider"></a>**LLM provider (offline scripts).** `gen_aliases.py`, `gen_intents.py` and `enrich.py` share one
 client, chosen by `ALIAS_LLM_PROVIDER` ([CONFIGURATION.md](CONFIGURATION.md#alias-generator-offline-m25)):
 

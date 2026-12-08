@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App;
 
 use PDO;
+use PDOException;
 use Throwable;
 
 /**
@@ -15,6 +16,9 @@ use Throwable;
  * insert (a missing table, a full disk) is one error_log line. Timestamps are UTC. Retention is purged
  * on a small share of the writes (a bounded DELETE on idx_ts), so no write pays for it every time.
  * The table name is fixed: this feature has one config key, vps.log_retention_days.
+ *
+ * M52 adds `vps_query_cache` (db/migrations/2026-12-08_vps_calls_query_cache.sql). A table without it (42S22) still
+ * gets every row, without that field: the first such failure switches this instance to the older column list.
  */
 final class VpsCallLog
 {
@@ -27,6 +31,10 @@ final class VpsCallLog
     private const ERROR_LIMIT = 200;
     private const QUERY_LIMIT = 120;
     private const PURGE_BATCH = 500;
+    /** Columns added after the table's first release, dropped from the insert when the table lacks them. */
+    private const OPTIONAL_COLUMNS = ['vps_query_cache'];
+
+    private bool $legacyTable = false;
 
     /**
      * @param int $purgeOneIn one write in this many also purges old rows (1 = every write; tests)
@@ -61,7 +69,8 @@ final class VpsCallLog
      *     vps_inflight?: ?int,
      *     normalized_q?: ?string,
      *     sent_differs?: bool,
-     *     sent_hash?: ?string
+     *     sent_hash?: ?string,
+     *     vps_query_cache?: ?bool
      * } $call
      */
     public function record(array $call): void
@@ -98,19 +107,36 @@ final class VpsCallLog
                 'normalized_q' => $query,
                 'sent_differs' => ($call['sent_differs'] ?? false) ? 1 : 0,
                 'sent_hash' => isset($call['sent_hash']) ? mb_substr((string) $call['sent_hash'], 0, 8) : null,
+                'vps_query_cache' => isset($call['vps_query_cache']) ? (int) (bool) $call['vps_query_cache'] : null,
             ];
-            $columns = array_keys($row);
-            $stmt = $this->pdo->prepare(
-                'INSERT INTO ' . self::TABLE . ' (ts, ' . implode(', ', $columns) . ') VALUES (UTC_TIMESTAMP(), :'
-                . implode(', :', $columns) . ')'
-            );
-            $stmt->execute($row);
+            try {
+                $this->insert($row);
+            } catch (PDOException $e) {
+                if ($this->legacyTable || $e->getCode() !== '42S22') {
+                    throw $e;
+                }
+                $this->legacyTable = true;
+                $this->insert($row);
+            }
             if ($this->purgeOneIn <= 1 || random_int(1, $this->purgeOneIn) === 1) {
                 $this->purge();
             }
         } catch (Throwable $e) {
             error_log('vps_calls: could not record a call (' . get_class($e) . ')');
         }
+    }
+
+    /** @param array<string, mixed> $row */
+    private function insert(array $row): void
+    {
+        if ($this->legacyTable) {
+            $row = array_diff_key($row, array_flip(self::OPTIONAL_COLUMNS));
+        }
+        $columns = array_keys($row);
+        $this->pdo->prepare(
+            'INSERT INTO ' . self::TABLE . ' (ts, ' . implode(', ', $columns) . ') VALUES (UTC_TIMESTAMP(), :'
+            . implode(', :', $columns) . ')'
+        )->execute($row);
     }
 
     /**

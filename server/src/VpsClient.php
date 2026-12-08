@@ -16,6 +16,10 @@ namespace App;
  * Every call (search, reload, probe) can be recorded to vps_calls through {@see recordTo()}: outcome,
  * curl timings, and the VPS's own Server-Timing / X-Vps-Inflight headers when it sends them. The
  * recording happens once, after the response, and can never throw or change a result.
+ *
+ * M52: a search answer may also carry `categories` ([{id, score}], the category centroids nearest the query,
+ * best first), read through {@see categories()}; a VPS without centroids sends none, and a malformed list is
+ * dropped without failing the search. The VPS's X-Vps-Query-Cache header (hit / miss / off) is recorded.
  */
 final class VpsClient
 {
@@ -24,6 +28,8 @@ final class VpsClient
     /** @var callable(string, list<string>, string, int, string): array{status: int, body: string}|string */
     private $transport;
     private string $failure = '';
+    /** @var list<array{id: int, score: float}> the last search's nearest category centroids (M52) */
+    private array $categories = [];
     private ?VpsCallLog $log = null;
     /** @var array<string, mixed>|null the call in progress: kind, request id, wall time, curl timings */
     private ?array $call = null;
@@ -149,6 +155,7 @@ final class VpsClient
     public function search(string $query, int $limit, float $minScore, ?string $normalizedQuery = null): ?array
     {
         $this->failure = '';
+        $this->categories = [];
         $this->call = null;
         $body = json_encode(
             ['q' => $query, 'limit' => max(1, $limit), 'min_score' => $minScore],
@@ -195,9 +202,46 @@ final class VpsClient
         }
         usort($results, static fn (array $a, array $b): int =>
             [$b['score'], $a['product_id']] <=> [$a['score'], $b['product_id']]);
+        $this->categories = self::parseCategories($data['categories'] ?? []);
         $this->finish('search', '', $response, count($data['results']), $data['took_ms'] ?? null);
 
         return $results;
+    }
+
+    /**
+     * The category centroids nearest the last successful search's query (M52), best first; [] when the VPS sent
+     * none (vectors without centroids, a VPS from before M52) or the list was malformed.
+     *
+     * @return list<array{id: int, score: float}>
+     */
+    public function categories(): array
+    {
+        return $this->categories;
+    }
+
+    /**
+     * A well-formed `categories` list, best first (ties by id); anything else gives [] (never a failure: the
+     * categories are an extra, the product neighbours stand on their own).
+     *
+     * @return list<array{id: int, score: float}>
+     */
+    public static function parseCategories(mixed $raw): array
+    {
+        if (!is_array($raw) || !array_is_list($raw)) {
+            return [];
+        }
+        $found = [];
+        foreach ($raw as $row) {
+            $id = is_array($row) ? ($row['id'] ?? null) : null;
+            $score = is_array($row) ? ($row['score'] ?? null) : null;
+            if (!is_int($id) || $id < 1 || !(is_float($score) || is_int($score)) || !is_finite((float) $score)) {
+                return [];
+            }
+            $found[] = ['id' => $id, 'score' => (float) $score];
+        }
+        usort($found, static fn (array $a, array $b): int => [$b['score'], $a['id']] <=> [$a['score'], $b['id']]);
+
+        return $found;
     }
 
     /** Why the last search() returned null ('' after a success). */
@@ -280,6 +324,7 @@ final class VpsClient
             $headers = is_array($response['headers'] ?? null) ? $response['headers'] : [];
             $timing = self::serverTiming((string) ($headers['server-timing'] ?? ''));
             $inflight = $headers['x-vps-inflight'] ?? null;
+            $queryCache = $headers['x-vps-query-cache'] ?? null;
             $this->log->record([
                 'kind' => $kind,
                 'outcome' => $outcome,
@@ -301,6 +346,12 @@ final class VpsClient
                 'vps_took_ms' => (is_int($tookMs) || is_float($tookMs)) && is_finite((float) $tookMs) && $tookMs >= 0
                     ? (float) $tookMs : null,
                 'vps_inflight' => is_string($inflight) && ctype_digit($inflight) ? (int) $inflight : null,
+                // M52: did the VPS embed this query (miss) or reuse its vector (hit); null = off / an older VPS.
+                'vps_query_cache' => match ($queryCache) {
+                    'hit' => true,
+                    'miss' => false,
+                    default => null,
+                },
                 'normalized_q' => $kind === 'search' ? (string) ($call['query'] ?? '') : null,
                 'sent_differs' => $kind === 'search' && ($call['sent'] ?? '') !== ($call['query'] ?? ''),
                 'sent_hash' => $kind === 'search' ? substr(sha1((string) ($call['sent'] ?? '')), 0, 8) : null,

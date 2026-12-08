@@ -15,7 +15,9 @@ use App\VpsClient;
  * `php -S` (mock_vps.php).
  *
  * Scenario keys: products {id: vector}, queries {text: vector}, token, and the
- * failure knobs status (+ body), malformed, sleep_ms.
+ * failure knobs status (+ body), malformed, sleep_ms. M52: categories {id: centroid
+ * vector} adds the 3 nearest categories to the answer, as the VPS does; category_scores
+ * {text: [[id, score], ...]} answers given scores for a query text instead.
  */
 final class FakeVps
 {
@@ -54,6 +56,20 @@ final class FakeVps
         $results = array_slice($results, 0, (int) ($request['limit'] ?? 100));
 
         $body = ['results' => $results, 'model' => 'fake', 'took_ms' => 12.5];
+        if (isset($scenario['category_scores'][$request['q']])) {
+            $body['categories'] = array_map(
+                static fn (array $pair): array => ['id' => (int) $pair[0], 'score' => (float) $pair[1]],
+                $scenario['category_scores'][$request['q']]
+            );
+        } elseif (isset($scenario['categories'])) {
+            $categories = [];
+            foreach ($query === null ? [] : $scenario['categories'] as $id => $vector) {
+                $categories[] = ['id' => (int) $id, 'score' => round(self::cosine($query, $vector), 6)];
+            }
+            usort($categories, static fn (array $a, array $b): int =>
+                [$b['score'], $a['id']] <=> [$a['score'], $b['id']]);
+            $body['categories'] = array_slice($categories, 0, 3);
+        }
 
         return ['status' => 200, 'body' => (string) json_encode($body)];
     }

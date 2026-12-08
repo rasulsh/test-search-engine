@@ -93,6 +93,10 @@ final class SettingRules
             'search.intent_fill_min_results'  => $count(0, 1000),
             'search.hint_weight'              => $weight,
             'search.hint_blocklist'           => ['format' => 'csv'],
+            // M52: cosines of the query with a category centroid, -1..1; the margin is a cosine difference.
+            'search.category_intent_enabled'   => [],
+            'search.category_intent_min_score' => ['min' => -1, 'max' => 1, 'step' => 0.01, 'unit' => 'score'],
+            'search.category_intent_margin'    => ['min' => 0, 'max' => 2, 'step' => 0.005, 'unit' => 'score'],
             'search.query_max_chars'          => $count(1, 1000, 'chars'),
             'search.query_max_tokens'         => $count(1, 100),
             'search.result_cap'               => $count(0, 100000),

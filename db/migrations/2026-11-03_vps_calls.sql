@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS vps_calls (
     normalized_q  VARCHAR(120)     DEFAULT NULL,          -- search calls only
     sent_differs  TINYINT(1)       NOT NULL DEFAULT 0,    -- the text sent to the VPS differs from normalized_q
     sent_hash     CHAR(8)          DEFAULT NULL,          -- sha1 prefix of the text sent
+    vps_query_cache TINYINT(1)     DEFAULT NULL,          -- M52: 1 = the VPS reused a cached query vector, 0 = embedded, NULL = cache off / older VPS
     PRIMARY KEY (id),
     KEY idx_ts (ts),
     KEY idx_outcome_ts (outcome, ts)
@@ -52,4 +53,5 @@ ALTER TABLE vps_calls
     ADD COLUMN IF NOT EXISTS appconnect_ms INT UNSIGNED DEFAULT NULL AFTER connect_ms,
     ADD COLUMN IF NOT EXISTS vps_took_ms DECIMAL(9,2) DEFAULT NULL AFTER vps_search_ms,
     ADD COLUMN IF NOT EXISTS sent_differs TINYINT(1) NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS sent_hash CHAR(8) DEFAULT NULL;
+    ADD COLUMN IF NOT EXISTS sent_hash CHAR(8) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS vps_query_cache TINYINT(1) DEFAULT NULL;

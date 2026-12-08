@@ -36,9 +36,19 @@ def unit(rows: np.ndarray) -> np.ndarray:
 
 
 def write_vectors(
-    path: Path, settings: Settings, ids: list[int], vectors: np.ndarray, **meta: object
+    path: Path, settings: Settings, ids: list[int], vectors: np.ndarray,
+    centroid_ids: list[int] | None = None, centroid_vectors: np.ndarray | None = None,
+    **meta: object
 ) -> None:
+    """Writes the --vps-out format; with centroid_ids also the M52 category centroid files."""
     path.mkdir(parents=True, exist_ok=True)
+    if centroid_ids is not None:
+        rows = np.asarray(centroid_vectors, dtype="<f4")[: len(centroid_ids)].tobytes()
+        (path / "category_centroids.bin").write_bytes(rows)
+        (path / "category_centroids.idx").write_text(
+            "".join(f"{i}\n" for i in centroid_ids), encoding="utf-8")
+        meta = {"centroids": {"count": len(centroid_ids), "min_products": 20,
+                              "checksum": hashlib.sha256(rows).hexdigest()}, **meta}
     raw = np.asarray(vectors, dtype="<f4").tobytes()
     (path / "vectors.bin").write_bytes(raw)
     (path / "vectors.idx").write_text("".join(f"{i}\n" for i in ids), encoding="utf-8")

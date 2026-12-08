@@ -226,6 +226,20 @@ final class ConfigDoctorTest extends TestCase
         ], $report['warnings']);
     }
 
+    public function testCategoryIntentWithoutAVpsIsAWarning(): void
+    {
+        $overrides = self::clean();
+        $overrides['search'] = ['category_intent_enabled' => true];
+        $overrides['vps'] = ['url' => ''];
+        self::assertContains(
+            'search.category_intent_enabled: on while vps.url is empty (needs the VPS; stays off)',
+            ConfigDoctor::check($overrides)['warnings']
+        );
+
+        $overrides['vps'] = ['url' => 'https://vps.example.com', 'token' => 'tok-0123456789abcdef'];
+        self::assertSame([], ConfigDoctor::check($overrides)['warnings']);
+    }
+
     public function testRedisOffOrVpsUnsetIsNotHalfConfigured(): void
     {
         $overrides = self::clean();

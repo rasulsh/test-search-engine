@@ -10,8 +10,11 @@ use PHPUnit\Framework\TestCase;
 /** M44: the tester page shows the brands / platforms the query named and the brand asked for and not found. */
 final class AdminTesterEntitiesTest extends TestCase
 {
-    /** @param array<string, mixed>|null $entities */
-    private function page(?array $entities): string
+    /**
+     * @param array<string, mixed>|null $entities
+     * @param array<string, mixed>|null $categoryIntent the M52 debug block
+     */
+    private function page(?array $entities, ?array $categoryIntent = null): string
     {
         return AdminAliasViews::tester([
             'q' => 'مانیتور شیامی',
@@ -22,6 +25,7 @@ final class AdminTesterEntitiesTest extends TestCase
                 'debug' => [
                     'tier' => 'keyword_only',
                     'entities' => $entities,
+                    'category_intent' => $categoryIntent,
                     'results' => [[
                         'product_id' => 1, 'rank' => 1, 'pinned' => false, 'blend' => null,
                         'keyword_hit' => ['match_type' => 'title', 'score' => 1.0, 'title_match' => true,
@@ -81,5 +85,28 @@ final class AdminTesterEntitiesTest extends TestCase
 
         self::assertStringContainsString('برند و پلتفرم شناخته‌شده', $html);
         self::assertStringNotContainsString('برندِ خواسته‌شده که در نتایج نیست', $html);
+    }
+
+    public function testTheCategoryIntentShowsTheNearestCategoriesAndTheVerdict(): void
+    {
+        $block = [
+            'accepted' => true, 'reason' => 'ok', 'id' => 8, 'name' => 'بازی کامپیوتر', 'score' => 0.62,
+            'margin' => 0.12, 'min_score' => 0.5, 'min_margin' => 0.03,
+            'candidates' => [
+                ['id' => 8, 'score' => 0.62, 'name' => 'بازی کامپیوتر'], ['id' => 10, 'score' => 0.5, 'name' => ''],
+            ],
+        ];
+        $html = $this->page(null, $block);
+        self::assertStringContainsString('دستهٔ نزدیک به معنای پرسش', $html);
+        self::assertStringContainsString('#8 بازی کامپیوتر (0.620)، #10 (0.500)', $html);
+        self::assertStringContainsString(
+            'دستهٔ اول نیت پرسش حساب شد (شباهت دست‌کم 0.500، فاصله از دستهٔ دوم 0.120).',
+            $html
+        );
+
+        $html = $this->page(null, ['accepted' => false, 'reason' => 'small_margin', 'margin' => 0.01] + $block);
+        self::assertStringContainsString('نیت حساب نشد: فاصلهٔ دستهٔ اول از دوم (0.010) کمتر از 0.030 است.', $html);
+
+        self::assertStringNotContainsString('دستهٔ نزدیک به معنای پرسش', $this->page(null), 'feature off: no row');
     }
 }

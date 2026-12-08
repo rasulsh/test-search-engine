@@ -131,6 +131,9 @@ The cPanel bundle carries no vectors and no model since M42 (the semantic tier's
 | `search.entity_demote` | 0.10 | M44: a candidate carrying another brand / platform is lowered by this factor (`1 - demote` per dimension); nothing is removed. Both knobs at `0` (or `entities_enabled=0`) disable the feature, including the loss of the floor exemption |
 | `search.condition_enabled` | 1 | M45: the used / new condition logic ([SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#condition)). Uses `entity_boost` / `entity_demote` and the bundle's `entities.json` `used` list; `0` disables only this logic (brand / platform stay). Without a `used` list in the file it does nothing. Not part of the result-cache key: flush the cache after changing it |
 | `search.category_priority_enabled` | 1 | M50: apply the owner's category priority factors (`server/storage/category_priority.json`, edited on the panel's `?p=categories` page; [SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#category-priority)). `0` ignores the file without deleting it. A save that changes a factor flushes the result cache and flags a warm-up (reason `category_priority`); the result-cache key also carries the file's version while this is on, so flipping the switch needs no flush |
+| `search.category_intent_enabled` | 0 | M52: the category whose **centroid** (mean product vector, built with the VPS vectors) is nearest the query joins the query's intent, the intent map's path: category match boost after the floor and the intent fill ([category intent](SEARCH-BEHAVIOR.md#category-intent)). Off by default: tune the two thresholds below on the golden set first ([EVALUATION.md](EVALUATION.md#tuning-the-category-intent-m52)). Needs the VPS, vectors built with centroids and the bundle's `categories.json`; otherwise it does nothing (the doctor warns when `vps.url` is empty) |
+| `search.category_intent_min_score` | 0.5 | M52: the nearest centroid's cosine must be at least this (-1 to 1) |
+| `search.category_intent_margin` | 0.03 | M52: and lead the second centroid by at least this (0 to 2). A query close to two categories names neither |
 | `search.latency_budget_ms` | 800 | the documented server-side latency target per request (M43; was 200). **The runtime never enforces it**: nothing is cut or timed out at this number; it is a target for the go-live measurements and a reference value, not a limit. The CI latency guards keep their own fixed 200 ms bar |
 
 ### VPS client (`vps` section)
@@ -241,6 +244,7 @@ The test page's `PRICE_SUFFIX` is a constant in `server/public/test.html`, not a
 | `SEARCH_DESC_INDEX_CHARS` | 800 | leading description characters keyword-indexed (0 = whole); `release.py --desc-index-chars` overrides. Build-time only |
 | `SEARCH_ALIASES_FILE` | `pipeline/aliases.json` | the owner's [alias file](SEARCH-BEHAVIOR.md#aliases); `release.py --aliases` overrides |
 | `SEARCH_INTENT_MAP_FILE` | `pipeline/intent_map.json` | the owner's [intent map](SEARCH-BEHAVIOR.md#intent-map) (M34); `release.py --intent-map` overrides. Since M51 the owner edits it in the panel instead (`server/storage/intent_map.json`, merged over this one) |
+| `SEARCH_CENTROID_MIN_PRODUCTS` | 20 | M52: `--vps-out` writes a category centroid (the normalized mean of its product vectors) only for a category with at least this many products; smaller ones are too noisy. Read by `build.py` and `release.py` |
 | `SEARCH_LOAD_MAX_STATEMENT_BYTES` | 1000000 | largest statement in `products.load.sql` (must fit the host's `max_allowed_packet`) |
 | `SEARCH_MIN_TOKEN_LENGTH` | 2 | tokens shorter than this are ignored when building the dictionaries |
 | `SEARCH_PRODUCTS_TABLE` | `products` | table whose definition seeds the staging DDL |
@@ -268,7 +272,8 @@ The flags `--host/--port/--user/--name/--prefix/--language-id/--out` override th
 | `VPS_MODEL`, `VPS_MODEL_REVISION`, `VPS_MODEL_DIM`, `VPS_POOLING`, `VPS_QUERY_PREFIX` | bge-m3 values | **must match** the pipeline's `SEARCH_VPS_*` (contract 2); `/reload` refuses vectors whose `meta.json` disagrees |
 | `VPS_EMBEDDER` | `onnx` | query embedder |
 | `VPS_MODEL_DIR`, `VPS_ONNX_FILE` | `/opt/search-vectors/model`, `onnx/model_quantized.onnx` | model files; int8 fits 2 GB, `onnx/model.onnx` (fp32) gives exact parity at ~2.5 GB RAM |
-| `VPS_MAX_TOKENS`, `VPS_THREADS` | 512, 0 | tokenizer cap, ONNX threads (0 = automatic) |
+| `VPS_MAX_TOKENS`, `VPS_THREADS` | 512, 0 | tokenizer cap; ONNX Runtime intra-op threads. `0` = every CPU the process may run on (since M52 resolved by the service itself: ONNX Runtime's own default counts *physical* cores, which is 1 on many 2 vCPU VPSes). Recommended: **2 on a 2 vCPU VPS, 4 on a 4 vCPU VPS** (set it explicitly); `/health` reports the value in use under `threads` ([vps/README.md](../vps/README.md#cpu-threads)) |
+| `VPS_QUERY_CACHE_SIZE` | 5000 | M52: query vectors kept in memory (LRU, keyed by the exact text embedded); a repeated query skips the model. About 4 KB each at dim 1024 (5000 = about 20 MB). `0` = off. Hit rate in `/health` (`query_cache`) and per window on the panel's VPS page |
 | `VPS_DATA_DIR` | `/var/lib/search-vectors` | `active/`, `incoming/`, `previous/` |
 | `VPS_SEMANTIC_MIN_SCORE` | 0.5 | VPS-side default floor, used when the request sends none (cPanel sends its own `min_score`) |
 | `VPS_DEFAULT_LIMIT`, `VPS_MAX_LIMIT`, `VPS_MAX_QUERY_CHARS` | 100, 500, 200 | request bounds |

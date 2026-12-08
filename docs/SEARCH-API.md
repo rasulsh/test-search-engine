@@ -49,6 +49,10 @@ blended relevance, every boost (`stock`, `popularity`, `brand`, `category`,
 `{keys, category_ids, categories, tags, fill_min, filled}` (the intent map keys the query named and how many rows the
 intent fill appended), and a row may carry `tier: "intent"` (appended by the fill), a top-level `category_factor`
 (keyword-only priority reorder or the fill's order) and `hints` (the enrichment hint phrases a query word reached).
+Since M52 `debug.intent` also has `centroid` (the category id the query embedding added, or null) and `debug.category_intent`
+is `null` (feature off, or no VPS answer) or `{accepted, reason, id, name, score, margin, min_score, min_margin,
+candidates[]}` (`candidates`: the VPS's top 3 `{id, score, name}`; `reason`: `ok`, `no_categories`, `below_min_score`,
+`small_margin`, `unknown_category` or `demoted`).
 The breakdown is computed for that response only
 and is never written to the log. The search test page shows it under each card
 when opened as `test.html?debug` and given the token.

@@ -67,6 +67,9 @@ final class ConfigDoctor
         if (trim($config['vps']['url']) !== '' && $config['vps']['token'] === '') {
             $warnings[] = 'vps.token: empty while vps.url is set (the VPS will refuse the calls)';
         }
+        if ($config['search']['category_intent_enabled'] && trim($config['vps']['url']) === '') {
+            $warnings[] = 'search.category_intent_enabled: on while vps.url is empty (needs the VPS; stays off)';
+        }
         if ($config['reload']['token'] === '') {
             $warnings[] = 'reload.token: empty, POST /reload is disabled';
         }

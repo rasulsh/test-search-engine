@@ -95,6 +95,20 @@ The controller then notes whether the result is a clean all-words result (multi-
 
 Only when a VPS is configured (`vps.url`) and the normalized query is not empty. `POST {vps.url}/search-vectors` with `{q (the normalized text, M43), limit: search.semantic_top_k, min_score: search.semantic_min_score}`, a bearer token (`vps.token`) and a whole-call budget of `vps.timeout_ms` (connect included). The VPS embeds the text with bge-m3 and returns the global cosine top-K `[{product_id, score}]` (brute force over all its product vectors: this is what recovers cross-language matches). The client re-applies the floor and sorts. The result is `null` when the VPS is off, unreachable, slow (over the timeout), returns a non-200 or a malformed body: the reason goes to `error_log` and the search carries on keyword-only. Every call, success or failure, is also recorded once in `vps_calls` (outcome, curl timings, the VPS's `Server-Timing` headers, request id) after the response arrives: one `INSERT` in a try/catch, so it never changes the result and a failure of it is only an `error_log` line ([ADMIN.md](ADMIN.md#vps-page)). A cache hit makes no VPS call and so no row; a search that skips the tier by design (no `vps.url`, the tier not wired, a query that normalizes to nothing) writes one `outcome = skipped` row with the reason, so "skipped" can be told from "failed".
 
+Since M52 the VPS answer also carries `categories: [{id, score}]`, the query's cosine to each category centroid (top 3; empty
+when the VPS vectors have no centroids); `VpsClient::categories()` keeps it (a malformed list is dropped whole). The row
+records the VPS query-cache outcome (`vps_query_cache`, from the `X-Vps-Query-Cache` header; a table without the column
+gets the row without it).
+
+**Category intent (M52, off by default).** Only when stage 6 answered and `search.category_intent_enabled`: the best
+category is accepted when its score is at least `search.category_intent_min_score`, its margin over the second at least
+`search.category_intent_margin` (no margin check with one category), `categories.json` knows the id and its category
+priority factor (M50) is not below 1. An accepted category joins the query's intent exactly like an intent-map category
+(id and name; `intent.centroid` in debug), so it takes the same two paths: the category match boost (stage 7, step 6) and the
+intent fill of stage 7c (which now also runs with no intent-map key). Rejections change nothing and are listed with their
+reason (`no_categories`, `below_min_score`, `small_margin`, `unknown_category`, `demoted`) in `debug.category_intent`. When
+on, the two thresholds are part of the result-cache key (`:c<hash>`).
+
 ### 7. Hybrid ranking (`Ranker::blend()`), only when stage 6 answered
 
 If stage 6 returned `null`, the keyword order of stages 3-5 is the answer. If it returned a list (even an empty one), `hybrid()` runs:
@@ -109,7 +123,7 @@ If stage 6 returned `null`, the keyword order of stages 3-5 is the answer. If it
 6b. **Entities (M44)**, after the floor like the boosts: `QueryEntities` names the brands / platforms the query holds (also through the owner's alias groups); an active dimension multiplies the score by `1 + search.entity_boost` for a candidate carrying the entity and `1 - search.entity_demote` for one carrying another, and a solid keyword hit of another brand than the named one loses its floor exemption (stage 7.5). Without the semantic tier the keyword hits are reordered the same way. An ambiguous brand (flagged by the build) is named only when it is the whole query, and `search.brand_blocklist` names are never recognized. The brands named that no candidate carries (brand field) or mentions (title / tags / category) are `brand_unmatched` (debug, log, analytics), judged per brand. A candidate of another brand field that mentions the recognized brand in its title, tags or category is neutral, not demoted (M45). The used / new condition (M45) is one more such dimension: with `used` in `entities.json` and `search.condition_enabled`, every query has a condition status per candidate (used query: used `+1`, others `-1`; `آکبند` / `sealed` or no condition word: used `-1`), so `recognizeEntities` no longer returns null for a query that names no brand / platform.
 7. **Order and cut.** Sorted by final score (ties by id); then the tail cap (M43): every solid hit stays, but only the first `search.tail_cap` (40) of the other rows; then SKU-pinned ids first, de-duplicated, cut to `limit`. `cosine_scores` is the VPS cosine of each returned id (`null` where the VPS did not return it).
 7b. **Keyword-only answers (no stage 6), M51:** the M44 entity reorder runs as before; then, with a category priority set, each run of rows of one match band and one entity group is re-sorted by keyword score × category factor (rows carry `category_factor` in debug).
-7c. **Intent fill (M51), every tier:** when the query named an intent key and the answer holds fewer than `search.intent_fill_min_results` (5; 0 = off) products, the intent's products not already present are appended after the ranked rows, up to `limit`, ordered by category factor, then stock, then popularity (`Keyword::intentHits()`); `cosine_scores` gets `null` for them, debug marks them `tier: "intent"`, and the log row's `intent_filled` counts them.
+7c. **Intent fill (M51), every tier:** when the query named an intent key (or, M52, an accepted centroid category) and the answer holds fewer than `search.intent_fill_min_results` (5; 0 = off) products, the intent's products not already present are appended after the ranked rows, up to `limit`, ordered by category factor, then stock, then popularity (`Keyword::intentHits()`); `cosine_scores` gets `null` for them, debug marks them `tier: "intent"`, and the log row's `intent_filled` counts them.
 
 ### 8. Log
 

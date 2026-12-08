@@ -534,6 +534,19 @@ wait for review before starting the next.
   (reasons `intent_map`, `hint_blocklist`, `settings`); the intent file's version and the blocklist are in the result-cache key.
   Contracts unchanged (no normalization rule, model or meta change).
 
+- **M52 — Category intent from the query embedding + VPS latency:** `build_vps_vectors` also writes
+  `category_centroids.bin` / `.idx` (L2-normalized mean product vector per category id with at least
+  `SEARCH_CENTROID_MIN_PRODUCTS`, 20, products; listed in the VPS `meta.json` with a checksum; no extra embedding pass);
+  the VPS returns `categories: [{id, score}]` (top 3) from `/search-vectors` and validates the centroid files on `/reload`
+  (vectors without them still load). cPanel: with `search.category_intent_enabled` (false), a top score of at least
+  `search.category_intent_min_score` (0.5) and a margin over the second of at least `search.category_intent_margin` (0.03),
+  the category joins the query's intent (category match boost after the floor + intent fill), unless the bundle does not
+  know it or its category priority is below 1; debug / tester `category_intent`; the thresholds are in the result-cache key;
+  `run_eval.php --set search.KEY=VALUE` tunes them. VPS latency: query-vector LRU (`VPS_QUERY_CACHE_SIZE`, 5000, 0 = off;
+  `/health`, header `X-Vps-Query-Cache`), ONNX intra-op threads = `VPS_THREADS` or the CPUs the process may use;
+  `vps_calls.vps_query_cache` (`db/migrations/2026-12-08_vps_calls_query_cache.sql`, fail-soft) and the VPS page's
+  embed-vs-total card. Contracts unchanged (no normalization rule or model change; the centroids sit beside the vectors).
+
 **Definition of Done (per PR):** code + tests pass in CI; docs updated;
 KISS respected (no unused abstraction); PR description complete; no secrets or
 data files committed. **A PR that touches config** (adds, removes, renames or re-defaults a

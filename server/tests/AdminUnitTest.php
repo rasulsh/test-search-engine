@@ -233,8 +233,10 @@ final class AdminUnitTest extends DatabaseTestCase
         self::assertSame(['present' => true] + $meta, $s['bundle']);
         self::assertSame(['aliases' => 2, 'synonyms' => 1], $s['groups']);
         self::assertSame(
-            ['state' => 'ok', 'http' => 200, 'count' => 7, 'model' => 'bge', 'built_at' => 'then'],
-            $s['vps']
+            ['state' => 'ok', 'http' => 200, 'count' => 7, 'model' => 'bge', 'built_at' => 'then', 'centroids' => null,
+                'threads' => null, 'query_cache' => null],
+            $s['vps'],
+            'a VPS from before M52 sends no centroids / threads / query_cache'
         );
         self::assertSame(['state' => 'ok', 'keys' => 2], $s['redis']);
         self::assertNotNull($s['last_reload']);
@@ -316,6 +318,47 @@ final class AdminUnitTest extends DatabaseTestCase
         self::assertDoesNotMatchRegularExpression('/[\x{06F0}-\x{06F9}]/u', $html);
         self::assertStringContainsString('db.dsn: required, missing or empty', $html);
         self::assertStringContainsString(AdminStrings::fa()['status']['redis_off'], $html);
+    }
+
+    public function testTheVpsCardShowsTheM52HealthFieldsOnlyWhenSent(): void
+    {
+        $page = static fn (array $vps): string => AdminViews::status([
+            'database' => ['ok' => true, 'products' => 1],
+            'bundle' => ['present' => false],
+            'groups' => ['aliases' => null, 'synonyms' => null],
+            'vps' => $vps + ['state' => 'ok', 'http' => 200, 'count' => 24000, 'model' => 'BAAI/bge-m3',
+                'built_at' => null],
+            'redis' => ['state' => 'off'],
+            'doctor' => ['errors' => [], 'warnings' => [], 'info' => []],
+            'last_reload' => null,
+            'config' => [],
+        ]);
+        $t = AdminStrings::fa()['status'];
+
+        $new = $page(['centroids' => 87, 'threads' => ['onnx_intra_op' => 2, 'configured' => 0, 'cpus' => 2],
+            'query_cache' => ['enabled' => true, 'capacity' => 5000, 'size' => 1200, 'hits' => 3, 'misses' => 1,
+                'hit_rate' => 0.75]]);
+        self::assertStringContainsString($t['vps_centroids'], $new);
+        self::assertStringContainsString('2 / 2', $new);
+        self::assertStringContainsString('1,200 از 5,000 پر، نرخ کش 75%', $new);
+        self::assertStringContainsString($t['vps_qcache_off'], $page(['query_cache' => ['enabled' => false]]));
+
+        $old = $page([]);
+        self::assertStringNotContainsString($t['vps_centroids'], $old, 'a VPS from before M52');
+        self::assertStringNotContainsString($t['vps_qcache'], $old);
+    }
+
+    public function testStatusCollectsTheM52HealthFields(): void
+    {
+        $http = static fn (): array => ['status' => 200, 'body' => (string) json_encode(['ok' => true, 'count' => 3,
+            'model' => 'm', 'built_at' => null, 'centroids' => 4, 'threads' => ['onnx_intra_op' => 2, 'cpus' => 2],
+            'query_cache' => ['enabled' => true, 'hit_rate' => 0.5]])];
+        $config = Config::merge(['vps' => ['url' => 'https://vps.test/']]);
+        $vps = (new AdminStatus($config, $this->pdo, $this->audit(), [], $http))->vps();
+
+        self::assertSame(4, $vps['centroids']);
+        self::assertSame(['onnx_intra_op' => 2, 'cpus' => 2], $vps['threads']);
+        self::assertSame(0.5, $vps['query_cache']['hit_rate']);
     }
 
     public function testEveryPageHelpHasAllFiveParts(): void

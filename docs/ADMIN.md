@@ -70,7 +70,9 @@ plain cPanel hosting (no proxy in front), leave it empty.
 | `synonyms` | Read-only `synonyms.json`; "which groups hold term X" across alias and synonym groups with the merged result; "copy to aliases". Hand edits of `synonyms.json` are lost on the next build; to drop a bad generated group, put a term of it in `search.synonym_blocklist` in `config.php` (owner aliases are never filtered). |
 | `tester` | A search without a log row and without the result cache: tier, did-you-mean, the top 10 titles (or 50, link under the table) with match type (`intent_fill` for a row the intent fill appended, M51), the category priority factor (the blend's in hybrid
 answers, M50; since M51 also the keyword-only reorder's) and the enrichment hints a query word matched (M51); above the table the
-intent keys the query named, their categories / tags and how many rows the fill appended. Ranked at the storefront's depth (`GoldenEval::STOREFRONT_DEPTH`, 300) and cut afterwards, so the order is the one shoppers see ([EVALUATION.md](EVALUATION.md#depth-vs-k)). |
+intent keys the query named, their categories / tags and how many rows the fill appended, and (M52, when
+`search.category_intent_enabled` is on and the VPS answered) the three category centroids nearest the query with their
+cosines and whether the first became an intent category or why not. Ranked at the storefront's depth (`GoldenEval::STOREFRONT_DEPTH`, 300) and cut afterwards, so the order is the one shoppers see ([EVALUATION.md](EVALUATION.md#depth-vs-k)). |
 | `analytics` | The M35/M38 dashboard. It counts a row as a search only when it is not a repeat submit, is page 1, is not a `source = 'filter'` reload and not part of a burst; the tile "requests logged / counted as searches" shows how many rows were left out (the logs page still lists them all). `?p=analytics&format=json` is the same JSON as before (byte-identical, covered by `AnalyticsJsonCompatTest`), now needing a session: 401 `{"error":"unauthorized"}` without one. |
 | `vps` | The VPS page ([below](#vps-page)): every PHP -> VPS call with its outcome and timings. |
 | `logs` | Recent / zero-result / slowest `search_logs` rows, paginated. |
@@ -170,6 +172,18 @@ demand. Without the migration the page says which file to apply and `/search` is
 `error_log` line, `vps_calls: could not record a call`).
 
 The operations page's "load the uploaded vectors" is recorded too (`kind = reload`, with its own `timeout_ms`). The probe is `GET {vps.url}/health`, which needs no token.
+
+**Embedding time and query cache (M52).** A card under the summary answers "is the time in the model or in the network",
+for the ok searches of the last 24 h and 7 days: the VPS's embedding time (`vps_embed_ms`, median and p95, and the median
+of the calls that really ran the model), the whole call (`duration_ms`, median and p95), the **embed share** (median of
+embed / whole call per call: near 100 % means the model is the cost, not the network) and the **query-cache** hits,
+misses and hit rate. The VPS keeps the vectors of recent query texts in memory (`VPS_QUERY_CACHE_SIZE`, 5000) and says
+per answer whether it reused one (`X-Vps-Query-Cache: hit | miss | off`); cPanel stores it in
+`vps_calls.vps_query_cache` (1 hit, 0 miss, empty = cache off or an older VPS), and the call list has a column for it.
+The cache columns need the migration `db/migrations/2026-12-08_vps_calls_query_cache.sql`; without it the card shows
+`-` for them and every call is still recorded. The status page's VPS card also shows, from the VPS's `/health`, the
+category centroids loaded, the ONNX threads against the CPUs, and the query cache's fill and hit rate since the
+service started.
 
 ## Effective configuration and upgrades (M40)
 
@@ -334,8 +348,10 @@ result cache; it is not repeated per row.
 **After saving.** The change is live from the next request (no reload, no rebuild). If a changed key can alter which
 products a query returns (`search.*`, `vps.url`, `vps.timeout_ms`), the page says so and links to the Operations page:
 the result cache is **not** flushed automatically because its key does not carry every setting. **Exception (M51):** a save
-or restore that changes `search.hint_blocklist`, `search.hint_weight` or `search.intent_fill_min_results` flushes the result
-cache itself and flags a warm-up (reason `hint_blocklist` when that key changed, else `settings`), like the category page.
+or restore that changes `search.hint_blocklist`, `search.hint_weight` or `search.intent_fill_min_results` (M51), or
+`search.category_intent_enabled`, `search.category_intent_min_score` or `search.category_intent_margin` (M52), flushes the
+result cache itself and flags a warm-up (reason `hint_blocklist` when that key changed, else `settings`), like the
+category page.
 
 **History tab.** Every save or restore keeps the previous `settings.json` in `storage/backups/` (newest
 `admin.settings_backups`), with a diff against the current settings and a one-click restore. A restore is itself backed

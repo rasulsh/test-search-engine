@@ -1,16 +1,22 @@
 """HTTP API. Run with `python -m search_vectors` (one worker; see __main__.py).
 
-    GET  /health           open: readiness, model, vector count
-    POST /search-vectors   token: {q, limit?, min_score?} -> {results: [{product_id, score}]}
+    GET  /health           open: readiness, model, vector count, threads, query cache
+    POST /search-vectors   token: {q, limit?, min_score?} -> {results: [{product_id, score}],
+                           categories: [{id, score}]} (categories: the 3 nearest category
+                           centroids, M52; [] when the vectors have none)
     POST /reload           token: validate + atomically swap in incoming/
+
+Query cache (M52): an in-process LRU of query vectors keyed by the exact text embedded
+(VPS_QUERY_CACHE_SIZE, 0 = off). A hit skips the model; /search-vectors answers
+X-Vps-Query-Cache: hit | miss | off, and /health reports its hit rate since start.
 
 Observability (no behaviour change for a caller that ignores it): every response echoes X-Request-Id
 (the caller's, or a generated one) and carries X-Vps-Inflight (requests in flight when this one
 arrived); /search-vectors also sends Server-Timing "queue;dur=..., embed;dur=..., search;dur=..."
 (milliseconds).
 Each request writes ONE journal line `req id=... route=... status=... total_ms=... queue_ms=...
-embed_ms=... search_ms=... inflight=... rss_mb=... load1=...`; startup, model load, vector load and
-reload write `event=... ts=...` lines. Queries are never logged.
+embed_ms=... search_ms=... qcache=... inflight=... rss_mb=... load1=...`; startup, model load,
+vector load and reload write `event=... ts=...` lines. Queries are never logged.
 """
 
 from __future__ import annotations
@@ -31,14 +37,16 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import config
-from .config import Settings
-from .embedder import Embedder, create_embedder
-from .store import BundleError, ReloadBusy, Store, top_k
+from .config import Settings, available_cpus, intra_op_threads
+from .embedder import Embedder, QueryCache, create_embedder
+from .store import BundleError, ReloadBusy, Store, top_categories, top_k
 
 log = logging.getLogger("search_vectors")
 
 REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 ROUTES = ("/health", "/search-vectors", "/reload")
+# Nearest category centroids returned per search (M52); cPanel judges score and margin.
+CATEGORY_LIMIT = 3
 
 
 def fields(**values: Any) -> str:
@@ -83,11 +91,14 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
     settings = settings or config.load()
     store = Store(settings)
     state: dict[str, Embedder] = {}
+    query_cache = QueryCache(settings.query_cache_size)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # Loaded once per process; a model that fails to load stops the service.
-        event("startup", embedder=settings.embedder, model=settings.model)
+        event("startup", embedder=settings.embedder, model=settings.model,
+              threads=intra_op_threads(settings), cpus=available_cpus(),
+              query_cache=settings.query_cache_size)
         started = time.perf_counter()
         state["embedder"] = embedder or create_embedder(settings)
         event("model_loaded", ms=ms_since(started))
@@ -96,6 +107,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
         index = store.index
         event("vectors_loaded", ms=ms_since(started),
               count=None if index is None else len(index.ids),
+              centroids=None if index is None or index.category_ids is None
+              else len(index.category_ids),
               built_at=None if index is None else index.meta.get("built_at"))
         yield
         event("shutdown")
@@ -120,6 +133,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
             status = response.status_code
             response.headers["X-Request-Id"] = request_id
             response.headers["X-Vps-Inflight"] = str(concurrent)
+            if "qcache" in request.state.timings:
+                response.headers["X-Vps-Query-Cache"] = request.state.timings["qcache"]
             timings = request.state.timings
             if "queue" in timings:
                 response.headers["Server-Timing"] = ", ".join(
@@ -136,7 +151,8 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
                 id=request_id, route=path if path in ROUTES else "other",
                 method=request.method, status=status, total_ms=ms_since(arrived),
                 queue_ms=timings.get("queue"), embed_ms=timings.get("embed"),
-                search_ms=timings.get("search"), inflight=concurrent, rss_mb=rss, load1=load,
+                search_ms=timings.get("search"), qcache=timings.get("qcache"),
+                inflight=concurrent, rss_mb=rss, load1=load,
             ))
 
     def require_token(authorization: str = Header(default="")) -> None:
@@ -156,6 +172,11 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
             "dim": settings.dim,
             "count": 0 if index is None else len(index.ids),
             "built_at": None if index is None else index.meta.get("built_at"),
+            "centroids": 0 if index is None or index.category_ids is None
+            else len(index.category_ids),
+            "threads": {"onnx_intra_op": intra_op_threads(settings),
+                        "configured": settings.threads, "cpus": available_cpus()},
+            "query_cache": query_cache.stats(),
         }
         return JSONResponse(body, status_code=200 if body["ok"] else 503)
 
@@ -173,15 +194,24 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
             raise HTTPException(422, "q is blank")
         # One text per call: batching would shift the int8 model's output.
         embedding = time.perf_counter()
-        query = state["embedder"].embed([settings.query_prefix + text])[0]
+        key = settings.query_prefix + text
+        query = query_cache.get(key)
+        if query is None:
+            query = state["embedder"].embed([key])[0]
+            query_cache.put(key, query)
+            timings["qcache"] = "miss" if query_cache.capacity else "off"
+        else:
+            timings["qcache"] = "hit"
         timings["embed"] = ms_since(embedding)
         limit = min(request.limit or settings.default_limit, settings.max_limit)
         floor = settings.min_score if request.min_score is None else request.min_score
         searching = time.perf_counter()
         hits = top_k(index, query, limit, floor)
+        categories = top_categories(index, query, CATEGORY_LIMIT)
         timings["search"] = ms_since(searching)
         return {
             "results": [{"product_id": pid, "score": round(score, 6)} for pid, score in hits],
+            "categories": [{"id": cid, "score": round(score, 6)} for cid, score in categories],
             "model": settings.model,
             "took_ms": round((time.perf_counter() - started) * 1000, 2),
         }
@@ -202,11 +232,13 @@ def create_app(settings: Settings | None = None, embedder: Embedder | None = Non
             log.exception("reload failed while swapping directories")
             event("vectors_reload", ok=False, reason="swap_failed", ms=ms_since(started))
             return JSONResponse({"ok": False, "error": f"swap failed: {exc}"}, status_code=500)
-        event("vectors_reload", ok=True, count=len(index.ids), built_at=index.meta.get("built_at"),
-              ms=ms_since(started))
+        centroids = 0 if index.category_ids is None else len(index.category_ids)
+        event("vectors_reload", ok=True, count=len(index.ids), centroids=centroids,
+              built_at=index.meta.get("built_at"), ms=ms_since(started))
         return JSONResponse({
             "ok": True,
             "count": len(index.ids),
+            "centroids": centroids,
             "model": index.meta["model"],
             "built_at": index.meta.get("built_at"),
         })

@@ -33,6 +33,10 @@ final class VpsCallReport
         'vps_queue_ms', 'vps_embed_ms', 'vps_search_ms', 'vps_took_ms', 'vps_inflight', 'normalized_q',
         'sent_differs', 'sent_hash',
     ];
+    /** M52 column (db/migrations/2026-12-08_vps_calls_query_cache.sql), listed and exported only when present. */
+    public const QUERY_CACHE_COLUMN = 'vps_query_cache';
+
+    private ?bool $hasQueryCache = null;
 
     private const T = VpsCallLog::TABLE;
     private const FAILURE_SQL = "outcome NOT IN ('ok', 'not_configured', 'skipped')";
@@ -51,6 +55,93 @@ final class VpsCallReport
         } catch (PDOException) {
             return false;
         }
+    }
+
+    /** True when the table has the M52 vps_query_cache column. */
+    public function hasQueryCache(): bool
+    {
+        if ($this->hasQueryCache === null) {
+            try {
+                $this->pdo->query('SELECT ' . self::QUERY_CACHE_COLUMN . ' FROM ' . self::T . ' LIMIT 1');
+                $this->hasQueryCache = true;
+            } catch (PDOException) {
+                $this->hasQueryCache = false;
+            }
+        }
+
+        return $this->hasQueryCache;
+    }
+
+    /**
+     * The listed / exported columns: COLUMNS, plus vps_query_cache when the table has it.
+     *
+     * @return list<string>
+     */
+    public function columns(): array
+    {
+        return $this->hasQueryCache() ? [...self::COLUMNS, self::QUERY_CACHE_COLUMN] : self::COLUMNS;
+    }
+
+    /**
+     * Where an ok search's time goes (M52): the VPS's embedding time against the whole call, and the share of
+     * calls the VPS answered from its query-vector cache. Medians and p95 over the ok searches of the last
+     * $hours hours that carry the VPS timing headers; the cache counts need the vps_query_cache column (null
+     * without it). `hit_pct` is over the calls that report hit or miss (a VPS with the cache off reports neither).
+     *
+     * @return array{calls: int, timed: int, embed_p50: ?float, embed_p95: ?float, total_p50: ?int, total_p95: ?int,
+     *     embed_share_pct: ?float, miss_embed_p50: ?float, hits: ?int, misses: ?int, hit_pct: ?float}
+     */
+    public function embedding(int $hours): array
+    {
+        $where = "kind = 'search' AND outcome = 'ok' AND ts >= UTC_TIMESTAMP() - INTERVAL " . max(1, $hours) . ' HOUR';
+        $cache = $this->hasQueryCache() ? ', ' . self::QUERY_CACHE_COLUMN : ', NULL';
+        $rows = $this->pdo->query(
+            'SELECT duration_ms, vps_embed_ms' . $cache . ' FROM ' . self::T . " WHERE {$where}"
+        )->fetchAll(PDO::FETCH_NUM);
+        $totals = [];
+        $embeds = [];
+        $missEmbeds = [];
+        $hits = 0;
+        $misses = 0;
+        $ratios = [];
+        foreach ($rows as [$duration, $embed, $cached]) {
+            if ($cached !== null) {
+                (int) $cached === 1 ? $hits++ : $misses++;
+            }
+            if ($embed === null || $duration === null) {
+                continue;
+            }
+            $totals[] = (int) $duration;
+            $embeds[] = (float) $embed;
+            if ($cached !== null && (int) $cached === 0) {
+                $missEmbeds[] = (float) $embed;
+            }
+            if ((int) $duration > 0) {
+                $ratios[] = min(1.0, (float) $embed / (int) $duration);
+            }
+        }
+        sort($totals);
+        sort($embeds);
+        sort($missEmbeds);
+        sort($ratios);
+        $pct = static fn (array $sorted, int $p): mixed => $sorted === []
+            ? null : $sorted[max(0, min(count($sorted) - 1, (int) ceil($p / 100 * count($sorted)) - 1))];
+        $share = $pct($ratios, 50);
+        $known = $this->hasQueryCache();
+
+        return [
+            'calls' => count($rows),
+            'timed' => count($totals),
+            'embed_p50' => $pct($embeds, 50),
+            'embed_p95' => $pct($embeds, 95),
+            'total_p50' => $pct($totals, 50),
+            'total_p95' => $pct($totals, 95),
+            'embed_share_pct' => $share === null ? null : round(100 * $share, 1),
+            'miss_embed_p50' => $pct($missEmbeds, 50),
+            'hits' => $known ? $hits : null,
+            'misses' => $known ? $misses : null,
+            'hit_pct' => $known && $hits + $misses > 0 ? round(100 * $hits / ($hits + $misses), 1) : null,
+        ];
     }
 
     /**
@@ -295,7 +386,7 @@ final class VpsCallReport
         $paging = Paging::of((int) $count->fetchColumn(), $page, $per);
         $order = $filters['view'] === 'slowest' ? 'duration_ms DESC, id DESC' : 'id DESC';
         $select = $this->pdo->prepare(
-            'SELECT ' . implode(', ', self::COLUMNS) . ' FROM ' . self::T . $where
+            'SELECT ' . implode(', ', $this->columns()) . ' FROM ' . self::T . $where
             . " ORDER BY {$order} LIMIT {$paging['limit']} OFFSET {$paging['offset']}"
         );
         $select->execute($params);
@@ -307,7 +398,7 @@ final class VpsCallReport
     }
 
     /**
-     * Every row of the filtered list, newest first, in COLUMNS order, paged by id so memory stays flat.
+     * Every row of the filtered list, newest first, in columns() order, paged by id so memory stays flat.
      * Capped at EXPORT_LIMIT rows.
      *
      * @param array{view: string, outcome: string, kind: string, from: string, to: string} $filters
@@ -318,7 +409,7 @@ final class VpsCallReport
         [$where, $params] = $this->where($filters);
         $where .= ($where === '' ? ' WHERE' : ' AND') . ' id < :last';
         $stmt = $this->pdo->prepare(
-            'SELECT ' . implode(', ', self::COLUMNS) . ' FROM ' . self::T . $where . ' ORDER BY id DESC LIMIT 2000'
+            'SELECT ' . implode(', ', $this->columns()) . ' FROM ' . self::T . $where . ' ORDER BY id DESC LIMIT 2000'
         );
         $last = PHP_INT_MAX;
         $left = self::EXPORT_LIMIT;

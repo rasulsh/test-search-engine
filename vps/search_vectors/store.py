@@ -4,7 +4,10 @@ On disk (VPS_DATA_DIR): active/ is served, incoming/ is where a release is
 uploaded, previous/ is the one-step rollback. A vectors directory holds
 vectors.bin (little-endian float32, count x dim, rows L2-normalized),
 vectors.idx (one product_id per line, row order) and meta.json — written by
-pipeline/build.py --vps-out.
+pipeline/build.py --vps-out. Since M52 it may also hold category_centroids.bin
+(float32, one L2-normalized mean vector per category) and category_centroids.idx
+(one category id per line), listed in meta.json "centroids" with a checksum;
+vectors without them load and serve no categories.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ from .config import Settings
 log = logging.getLogger("search_vectors")
 
 UNIT_TOLERANCE = 1e-3
+CENTROIDS_BIN = "category_centroids.bin"
+CENTROIDS_IDX = "category_centroids.idx"
 
 
 class BundleError(Exception):
@@ -40,6 +45,9 @@ class Index:
     ids: np.ndarray  # (count,) int64
     vectors: np.ndarray  # (count, dim) float32, L2-normalized rows
     meta: dict[str, Any]
+    # Category centroids (M52); None when the vectors came without them.
+    category_ids: np.ndarray | None = None  # (n,) int64
+    centroids: np.ndarray | None = None  # (n, dim) float32, L2-normalized rows
 
 
 def load_vectors(path: Path, settings: Settings) -> Index:
@@ -92,7 +100,54 @@ def load_vectors(path: Path, settings: Settings) -> Index:
     norms = np.linalg.norm(vectors, axis=1)
     if np.abs(norms - 1.0).max() > UNIT_TOLERANCE:
         raise BundleError("vectors.bin rows are not L2-normalized")
-    return Index(ids, vectors.astype(np.float32, copy=False), meta)
+    category_ids, centroids = load_centroids(path, meta, settings.dim)
+    return Index(ids, vectors.astype(np.float32, copy=False), meta, category_ids, centroids)
+
+
+def load_centroids(
+    path: Path, meta: dict[str, Any], dim: int
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """The category centroids meta.json lists (M52), fully validated; (None, None) when it lists
+    none (vectors built before M52). Listed but missing or corrupt files reject the directory."""
+    listed = meta.get("centroids")
+    if listed is None:
+        return None, None
+    count = listed.get("count") if isinstance(listed, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        raise BundleError(f"meta.json centroids.count={count!r} is not a positive integer")
+    try:
+        raw = (path / CENTROIDS_BIN).read_bytes()
+        lines = (path / CENTROIDS_IDX).read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError) as exc:
+        raise BundleError(f"unreadable category centroids in {path}: {exc}") from exc
+    if len(raw) != count * dim * 4:
+        raise BundleError(f"{CENTROIDS_BIN} is {len(raw)} bytes, expected {count}x{dim}x4")
+    if hashlib.sha256(raw).hexdigest() != listed.get("checksum"):
+        raise BundleError(f"{CENTROIDS_BIN} checksum does not match meta.json")
+    if len(lines) != count:
+        raise BundleError(f"{CENTROIDS_IDX} has {len(lines)} lines, meta.json count is {count}")
+    try:
+        ids = np.array([int(line) for line in lines], dtype=np.int64)
+    except ValueError as exc:
+        raise BundleError(f"{CENTROIDS_IDX}: {exc}") from exc
+    if len(np.unique(ids)) != count:
+        raise BundleError(f"{CENTROIDS_IDX} has duplicate category ids")
+    centroids = np.frombuffer(raw, dtype="<f4").reshape(count, dim)
+    if not np.isfinite(centroids).all() or np.abs(
+        np.linalg.norm(centroids, axis=1) - 1.0
+    ).max() > UNIT_TOLERANCE:
+        raise BundleError(f"{CENTROIDS_BIN} rows are not finite L2-normalized vectors")
+    return ids, centroids.astype(np.float32, copy=False)
+
+
+def top_categories(index: Index, query: np.ndarray, limit: int) -> list[tuple[int, float]]:
+    """The `limit` category centroids nearest the query (cosine), best first, ties by id;
+    [] when the vectors have no centroids. No floor: the caller judges the score and margin."""
+    if index.centroids is None or index.category_ids is None or limit < 1:
+        return []
+    scores = index.centroids @ np.asarray(query, dtype=np.float32)
+    rows = np.lexsort((index.category_ids, -scores))[:limit]
+    return [(int(index.category_ids[r]), float(scores[r])) for r in rows]
 
 
 def top_k(index: Index, query: np.ndarray, limit: int, min_score: float) -> list[tuple[int, float]]:

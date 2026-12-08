@@ -495,6 +495,12 @@ final class Config
             // M51: query words (comma separated, normalized) the hints never match: switches off a bad hint word
             // without a rebuild (the VPS vectors still hold it). Part of the result-cache version.
             'search.hint_blocklist'           => ['string', ''],
+            // M52: the VPS's nearest category centroid becomes an intent category (boost + intent fill, the intent
+            // map's path) when its cosine is at least min_score and leads the second by at least margin. Off until
+            // tuned on the golden set (docs/EVALUATION.md); needs vectors built with centroids.
+            'search.category_intent_enabled'   => ['bool', false],
+            'search.category_intent_min_score' => ['float', 0.5],
+            'search.category_intent_margin'    => ['float', 0.03],
             // A longer query is cut before the spell correction and the VPS call.
             'search.query_max_chars'          => ['int', 100],
             'search.query_max_tokens'         => ['int', 8],

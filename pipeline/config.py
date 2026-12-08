@@ -129,5 +129,8 @@ def load() -> dict[str, Any]:
             # products.load.sql is split into statements no larger than this so
             # each fits the host's max_allowed_packet (MariaDB default 16 MB).
             "max_statement_bytes": int(os.getenv("SEARCH_LOAD_MAX_STATEMENT_BYTES", "1000000")),
+            # Category centroids for the VPS (M52, build.py --vps-out): a category needs at least
+            # this many products to get one; smaller ones are too noisy to stand for the category.
+            "centroid_min_products": int(os.getenv("SEARCH_CENTROID_MIN_PRODUCTS", "20")),
         },
     }

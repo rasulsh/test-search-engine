@@ -9,11 +9,13 @@ is byte-identical to pipeline/embed.py's MockEmbedder (tests enforce it).
 from __future__ import annotations
 
 import hashlib
+import threading
+from collections import OrderedDict
 from typing import Any, Protocol
 
 import numpy as np
 
-from .config import Settings
+from .config import Settings, intra_op_threads
 
 
 def l2_normalize(vectors: np.ndarray) -> np.ndarray:
@@ -64,7 +66,9 @@ class OnnxEmbedder:
         tokenizer.enable_truncation(settings.max_tokens)
         tokenizer.no_padding()
         options = ort.SessionOptions()
-        options.intra_op_num_threads = settings.threads
+        # One query at a time: all threads go to the operators of that one run.
+        options.intra_op_num_threads = intra_op_threads(settings)
+        options.inter_op_num_threads = 1
         session = ort.InferenceSession(
             str(settings.model_dir / settings.onnx_file),
             options,
@@ -92,6 +96,54 @@ class OnnxEmbedder:
             weights = mask[:, :, None].astype(np.float32)
             pooled = (hidden * weights).sum(axis=1) / np.maximum(weights.sum(axis=1), 1.0)
         return l2_normalize(pooled)
+
+
+class QueryCache:
+    """In-process LRU of query vectors (M52), keyed by the exact text the model embeds (prefix
+    included). Thread-safe: FastAPI runs the sync endpoint in a thread pool. The vectors depend on
+    the model only, so a vector /reload keeps them; a restart (new model) empties it."""
+
+    def __init__(self, capacity: int) -> None:
+        self.capacity = max(0, capacity)
+        self.hits = 0
+        self.misses = 0
+        self._items: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: str) -> np.ndarray | None:
+        if self.capacity == 0:
+            return None
+        with self._lock:
+            vector = self._items.get(key)
+            if vector is None:
+                self.misses += 1
+                return None
+            self._items.move_to_end(key)
+            self.hits += 1
+            return vector
+
+    def put(self, key: str, vector: np.ndarray) -> None:
+        if self.capacity == 0:
+            return
+        vector = np.array(vector, dtype=np.float32)
+        vector.setflags(write=False)
+        with self._lock:
+            self._items[key] = vector
+            self._items.move_to_end(key)
+            while len(self._items) > self.capacity:
+                self._items.popitem(last=False)
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            lookups = self.hits + self.misses
+            return {
+                "enabled": self.capacity > 0,
+                "capacity": self.capacity,
+                "size": len(self._items),
+                "hits": self.hits,
+                "misses": self.misses,
+                "hit_rate": round(self.hits / lookups, 4) if lookups else None,
+            }
 
 
 def create_embedder(settings: Settings) -> Embedder:

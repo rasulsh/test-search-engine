@@ -101,6 +101,34 @@ Runs on the **repo checkout** (it needs `server/config.php` for the database and
 Judge the product, not the rank: the sheet shows what the search returns today, so a right product that is missing from
 the top k is not in the sheet; add its id to the golden file's `relevant_ids` by hand (look it up in the store).
 
+## Tuning the category intent (M52)
+
+`search.category_intent_*` ([SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#category-intent)) is off by default because the two
+thresholds depend on the model and the catalog: on bge-m3 a query's cosine with a category centroid is not on the same
+scale as with a single product. Tune them on the golden set before switching the feature on; `--set` overrides a
+`search.*` key for one run only (nothing is saved, shoppers are not affected):
+
+1. Needs the VPS (hybrid run), VPS vectors built with centroids (its `/health` shows `centroids` > 0) and a bundle with
+   `categories.json`. Make sure the golden file has the intent-style queries this is for: a word that names a kind of
+   product rather than a product (`کامیونی`, `فرمون`, `بازی ترسناک`), with the right products as `relevant_ids`, plus
+   the off-topic rows with empty `relevant_ids` (they must stay at zero results).
+2. Baseline, feature off: `php tools/eval/run_eval.php --golden=tools/eval/golden.csv` (note the saved file).
+3. A small grid, feature on, for example `min_score` 0.45 / 0.5 / 0.55 / 0.6 against `margin` 0.02 / 0.03 / 0.05:
+
+   ```bash
+   php tools/eval/run_eval.php --golden=tools/eval/golden.csv --set search.category_intent_enabled=1 --set search.category_intent_min_score=0.5 --set search.category_intent_margin=0.03
+   ```
+
+4. Compare each with the baseline: `php tools/eval/run_eval.php --compare runs/eval-BASE.json runs/eval-TRY.json`. Keep the
+   pair with the best MRR / nDCG@k that has **no REGRESSED query and no new FP** (an off-topic query must not pick up a
+   category); when two pairs tie, keep the stricter one (higher `min_score`, larger `margin`).
+5. For the queries that moved, open the panel's tester: the row "دستهٔ نزدیک به معنای پرسش" lists the three nearest
+   categories with their cosines and why the first was or was not taken (`below_min_score`, `small_margin`, ...). Raise
+   `min_score` when a wrong category passes, raise `margin` when the right one and a neighbour are close.
+6. Save the chosen pair and switch the feature on in the panel's settings page (the save flushes the result cache and
+   flags a warm-up). Re-run the eval when the catalog or the model changes; categories with fewer than
+   `SEARCH_CENTROID_MIN_PRODUCTS` (20) products have no centroid and are never chosen.
+
 ## Habit
 
 Run it before and after every change to the bundle, the aliases, the intent map or a search knob, and keep the JSON of the

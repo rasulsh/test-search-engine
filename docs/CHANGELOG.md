@@ -10,6 +10,30 @@ holds overrides). A **renamed** key keeps working for two releases (its value is
 config doctor / status page warn with the new name. A **removed** key is ignored; the doctor says why and that the
 line can be deleted. `php server/tools/config-check.php` lists all of it.
 
+## M51 — Panel intent map, intent fill, product enrichment
+
+- **Config changes**: **added** `search.intent_fill_min_results` = `5`, `search.hint_weight` = `4.0` and
+  `search.hint_blocklist` = `''` (all three editable on the settings page). Nothing removed, renamed or re-defaulted.
+- **Behaviour**: the intent map is edited on the new panel page `?p=intents` ("نیت جستجو"), stored in
+  `server/storage/intent_map.json` (written only by the panel, backed up, one `intent_map_save` audit row per save) and
+  merged over the bundle's `intent_map.json` (the panel's entry wins per key). An entry may name categories by id
+  (`category_ids`, picked from `categories.json`). The intent map now applies to every query (it used to apply only
+  to generic-word queries), and when a query that names an intent ends with fewer than `intent_fill_min_results`
+  products, that intent's products are appended after the ranked rows (the **intent fill**, `search_logs.intent_filled`).
+  The M50 category priority now also reorders keyword-only answers and the intent products. Optional product
+  enrichment (`pipeline/enrich.py`, `build.py` / `release.py --enrich`) adds a `normalized_hints` column searched at
+  `search.hint_weight`; `search.hint_blocklist` drops hint words at query time. A panel save that changes the intent
+  map, the hint blocklist / weight or the fill threshold flushes the result cache and flags a warm-up (reasons
+  `intent_map`, `hint_blocklist`, `settings`); the result-cache key also carries the intent file's version and the
+  hint blocklist.
+- **Offline scripts** (pipeline env, not `App\Config`): `ENRICH_*` (enrich.py), and `ALIAS_LLM_PROVIDER` (`openai`;
+  `anthropic` calls the Claude Messages API directly, `ALIAS_LLM_BASE_URL` ignored) with `ALIAS_LLM_MAX_TOKENS`
+  (2048), `ALIAS_LLM_EFFORT` (`low`) and `ALIAS_LLM_PRICE_IN` / `ALIAS_LLM_PRICE_OUT` (unset) for `gen_aliases.py`,
+  `gen_intents.py` and `enrich.py` ([PIPELINE.md](PIPELINE.md#llm-provider)). Unset, the openai path behaves as before,
+  except that HTTP 400 / 401 / 403 / 404 and credit / billing / spend-limit errors now stop the run at once.
+- **After deploying**: see [DEPLOY.md](DEPLOY.md#upgrading-to-m51). One migration (`search_logs.intent_filled`), a
+  rebuild for the `normalized_hints` column (with or without `--enrich`). An old bundle keeps working: no hints.
+
 ## M50 — Category priority and category fixes
 
 - **Config changes**: **added** `search.category_priority_enabled` = `true` (editable on the settings page). Nothing

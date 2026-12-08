@@ -1,7 +1,7 @@
 """One-command release: catalog export in -> a single deployable release.zip.
 
     python pipeline/release.py --csv export.csv --out release.zip
-        [--desc-index-chars N] [--intent-map intent_map.json]
+        [--desc-index-chars N] [--intent-map intent_map.json] [--enrich enrich_cache.json]
         [--vps-out DIR | --no-vps]
 
 Builds the bundle and packs, relative to the host's
@@ -155,6 +155,9 @@ def main(argv: list[str] | None = None) -> int:
                                              "SEARCH_INTENT_MAP_FILE, else "
                                              "pipeline/intent_map.json).")
     vps = parser.add_mutually_exclusive_group()
+    parser.add_argument("--enrich", metavar="CACHE",
+                        help="Enrichment cache of enrich.py (M51): hints for the bundle and the "
+                             "VPS passages.")
     vps.add_argument("--vps-out", metavar="DIR",
                      help="Write the VPS product vectors (vps/README.md) to DIR (default: "
                           "vps_vectors/ next to the zip).")
@@ -186,15 +189,19 @@ def main(argv: list[str] | None = None) -> int:
     if not products:
         parser.error("no products found in the input")
     build.warn_malformed_features(products)
+    try:
+        hints = build.read_hints(args.enrich, products)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
     out = Path(args.out).resolve()
     with tempfile.TemporaryDirectory() as tmp:
-        meta = build.build_bundle(products, tmp, config)
+        meta = build.build_bundle(products, tmp, config, hints)
         entries = release_entries(Path(tmp), Path(args.server_dir))
         write_zip(entries, out)
     vps_dir = None if args.no_vps else Path(args.vps_out or out.parent / "vps_vectors").resolve()
     if vps_dir is not None:
-        vps_meta = build.build_vps_vectors(products, vps_dir, vps_config)
+        vps_meta = build.build_vps_vectors(products, vps_dir, vps_config, hints)
         print(f"Built VPS vectors in {vps_dir}: {vps_meta['count']} products, "
               f"{vps_meta['model']}, dim {vps_meta['dim']}, embedder {vps_meta['embedder']}")
 

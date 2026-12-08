@@ -221,3 +221,17 @@ def test_config_default_desc_index_chars(monkeypatch: pytest.MonkeyPatch) -> Non
     assert config.load()["build"]["desc_index_chars"] == 800
     monkeypatch.setenv("SEARCH_DESC_INDEX_CHARS", "400")
     assert config.load()["build"]["desc_index_chars"] == 400
+
+
+def test_intent_map_accepts_category_ids(tmp_path: Path) -> None:
+    path = tmp_path / "intent_map.json"
+    path.write_text('{"کامیونی": {"category_ids": [12, 12], "tags": ["Truck Simulator"]}}',
+                    encoding="utf-8")
+    assert kw.load_intent_map(path) == {
+        "کامیونی": {"category_ids": [12], "tags": ["truck simulator"]}
+    }
+    for bad in ('{"x": {"category_ids": ["12"]}}', '{"x": {"category_ids": [0]}}',
+                '{"x": {"category_ids": [true]}}'):
+        path.write_text(bad, encoding="utf-8")
+        with pytest.raises(ValueError):
+            kw.load_intent_map(path)

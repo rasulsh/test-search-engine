@@ -43,7 +43,7 @@ to be normalized), `spellcheck.txt`, `keymap.json`, `token_df.json` and `entitie
 since M42 (nothing on cPanel read them since M18), so building it runs no
 embedder; the semantic vectors are the separate `--vps-out` artifact below.
 M21 added the `normalized_tags`, `normalized_brand` and `normalized_category`
-columns to `products.load.sql`.
+columns to `products.load.sql`; M51 added `normalized_hints` (empty without `--enrich`, [below](#enrichment)).
 
 <a id="category-ids"></a>**Category ids (M50).** With the export's `category_ids` column, the load file's `category_ids`
 column holds the product's ids (`"12,40"`, sorted) and `category` / `normalized_category` hold the names joined with
@@ -69,6 +69,37 @@ Since M45 the file also carries `"used": [product ids]` (optional, sorted): the 
 `/reload` (a pre-M44 bundle has neither) and validated when present (`invalid_token_df`, `invalid_entities`; `token_df.json`'s `n`
 must equal `meta.count`, and the versions in `meta.json` must match the code's).
 
+<a id="enrichment"></a>**Product enrichment (M51, optional).** `pipeline/enrich.py --csv export.csv --cache PATH [--limit N]
+[--dry-run]` asks an LLM (the `ALIAS_LLM_*` settings of `gen_aliases.py`, see [LLM provider](#llm-provider)) for up to 8 short Persian
+words a shopper might type for each product that are **not** already in its text (`کامیونی` for a truck simulator).
+The prompt is `pipeline/enrich_prompt.txt` (Persian only, no invented brand or product, no generic shop words,
+nothing when unsure, strict JSON); the script keeps only hints in Persian script without Latin letters, at most 3
+words / 40 characters, not in `ENRICH_BLOCKLIST`, adding at least one word the product's text lacks. Products go in
+batches of `ENRICH_BATCH_SIZE` (25); a failing request is retried with backoff (2, 4, 8 s) and, still failing, its
+products are counted as failed and asked again on the next run. The answers go to the **cache** (a JSON file),
+written atomically after **every** batch, keyed by `product_id:sha1(title_fa, title_en, category, brand)`: a crash or
+a rerun never pays for a product twice, and a product whose title, category or brand changed is asked again (its
+old entry is ignored). `--dry-run` only counts; `--limit N` asks at most N uncached products. Every batch prints a
+progress line, the end a summary (enriched, skipped = already cached or no hint, failed, not asked; exit 1 when
+some failed or the run stopped on a [fatal error](#llm-provider)), and with the Claude API the token totals and an
+estimated cost.
+Stdlib only. Keep the cache on Google Drive between builds ([TRAINING-COLAB.md](TRAINING-COLAB.md)).
+
+`build.py` / `release.py --enrich CACHE` read the cache's hints of the current products into `normalized_hints`
+(normalized, joined with ` | `; searched by the keyword tier at `search.hint_weight`,
+[SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#hints)) and append them to the VPS passage right after the category, before
+the model and specs, so the passage cut never drops them. A missing cache file fails the build. Without `--enrich` the
+build is unchanged except that the column exists and is empty. Hints are never in `spellcheck.txt` or
+`token_df.json`. Note that `--enrich` changes the VPS passages: build the VPS vectors with the same flag.
+
+<a id="gen-intents"></a>**Intent candidates (M51).** `pipeline/gen_intents.py --queries-file zero.csv --categories
+categories.json [--tags tags.txt] [--out intent_map.generated.json] [--limit N]` sends the zero-result queries (the
+`--grouped` CSV of `server/tools/logs-export.php`), the bundle's `categories.json` and the tags of `tags.txt` (one per
+line) to the same LLM and asks which categories / tags each query means. Only ids of `categories.json` and tags of
+`tags.txt` survive (anything else is dropped), keys are normalized and at most 4 words. The output is candidates in
+the intent map format for the panel's "Import candidates" box ([ADMIN.md](ADMIN.md#intent-page-m51)); the script never
+writes a live file.
+
 **Embedding contract (model parity, contract 2).** The semantic tier's model
 is bge-m3 on the VPS: `build.py --vps-out` embeds products with
 `SEARCH_VPS_MODEL*` / `SEARCH_VPS_POOLING` / prefixes, and the VPS embeds
@@ -76,7 +107,7 @@ queries with the same model, revision, pooling and prefix (`vps/README.md`,
 "Model parity"); its `/reload` refuses vectors whose `meta.json` differs. The
 cPanel bundle has no vectors (M42); `/reload` there checks the normalization
 version and the count (contract 3). The passage is a bounded composed field, in priority order
-`title_fa title_en tags brand category model` (tags early since M21), the
+`title_fa title_en tags brand category [hints] model` (tags early since M21; hints with `--enrich`, M51), the
 feature titles, the attribute values, then the truncated `desc` (at most
 `SEARCH_DESC_CHAR_LIMIT`), all within
 `SEARCH_PASSAGE_CHAR_LIMIT` characters (default 1000): the description gives
@@ -85,6 +116,42 @@ way first, then the tail of the specs. With the real e5 tokenizer a
 on a digit-heavy worst case, under the model's 512. It is embedded from
 **raw** text (not the keyword-normalized text), so the VPS can embed the raw
 query without re-implementing the normalizer.
+
+<a id="llm-provider"></a>**LLM provider (offline scripts).** `gen_aliases.py`, `gen_intents.py` and `enrich.py` share one
+client, chosen by `ALIAS_LLM_PROVIDER` ([CONFIGURATION.md](CONFIGURATION.md#alias-generator-offline-m25)):
+
+- `openai` (default, unchanged): any OpenAI-compatible `/chat/completions` at `ALIAS_LLM_BASE_URL`.
+- `anthropic`: the Claude Messages API, stdlib `urllib`, no SDK. `POST https://api.anthropic.com/v1/messages` (fixed:
+  `ALIAS_LLM_BASE_URL` is ignored) with `x-api-key: $ALIAS_LLM_API_KEY`, `anthropic-version: 2023-06-01`,
+  `content-type: application/json`; body `{model, max_tokens, system, messages: [{role: user}], output_config:
+  {effort}}` with `max_tokens` from `ALIAS_LLM_MAX_TOKENS` (2048) and the effort from `ALIAS_LLM_EFFORT` (`low`; one of
+  `low`, `medium`, `high`, `xhigh`, `max`; empty = no `output_config`, the model's default effort). No `temperature`,
+  `top_p` or `thinking` field is sent. The text of the first `text` content block is the reply; a reply with none
+  (`stop_reason` `max_tokens` or `refusal`) raises, which `enrich.py` retries per batch and the other two scripts
+  report. HTTP 429 (rate limited) and 529 (overloaded) are retried up to 4 times, waiting `retry-after` seconds when
+  the server sends it, else 2, 4, 8, 16 s (never more than 120 s). Model ids, e.g. `claude-opus-5-5`,
+  `claude-sonnet-5-5` or `claude-haiku-5-5`.
+
+**Fatal errors.** With either provider, HTTP 400 (bad request: model, `max_tokens` or effort), 401 (key), 403
+(permission) and 404 (model id or endpoint), and any error whose body mentions credit, billing or a spend limit, are
+**fatal**: no retry, the run stops at once with exit code 1 and an English message on stderr naming the HTTP status,
+the API's own message and what to check (never the key). `enrich.py` keeps everything answered so far in the cache
+(rerun the same command after the fix to resume); `gen_aliases.py` and `gen_intents.py` write nothing. Only 429 / 529
+(inside the Claude client) and network errors, 5xx and unreadable replies (`enrich.py`'s per-batch retry and backoff)
+are retried, as before.
+
+**Tokens and cost.** The Claude client adds up `usage.input_tokens` and `usage.output_tokens` of every reply,
+including a reply that is then rejected (it is paid for). `enrich.py` prints the running totals after every batch
+and in the final summary (`usage: tokens in N / out M, est. $X`). The estimate needs both `ALIAS_LLM_PRICE_IN` and
+`ALIAS_LLM_PRICE_OUT` (USD per million input / output tokens); without them only tokens are printed. Example prices
+(check the current price list before relying on them): Claude Sonnet 5.5 `2` / `10`, Claude Haiku 5.5 `0.10` /
+`0.50`, Claude Opus 5.5 `4` / `20`. The openai provider prints no usage.
+
+```bash
+export ALIAS_LLM_PROVIDER=anthropic ALIAS_LLM_MODEL=claude-sonnet-5-5   # the key in ALIAS_LLM_API_KEY, never committed
+export ALIAS_LLM_EFFORT=low ALIAS_LLM_PRICE_IN=2 ALIAS_LLM_PRICE_OUT=10
+python pipeline/enrich.py --csv export.csv --cache enrich_cache.json --limit 50
+```
 
 ## Where to build (GPU)
 

@@ -51,7 +51,8 @@ namespace App;
  * Category priority (M50): the owner gives a category a factor in the panel (storage/category_priority.json);
  * a candidate's score is multiplied by the LARGEST factor among its categories (an unlisted one is 1.0, so a
  * parent and its child never stack), after the floor like the entity factor: it reorders, never rescues a
- * dropped row or adds one. The category match boost is judged per category name (a product in several
+ * dropped row or adds one. Without the semantic tier (M51) the same factor reorders the keyword hits within
+ * their match band (SearchController). The category match boost is judged per category name (a product in several
  * categories matches when one of them is fully named by the query or the intent map), not on the joined text.
  *
  * Tail cap (M43): after the sort, every solid row is kept but only the first `tail_cap` of the
@@ -272,12 +273,19 @@ final class Ranker
         return array_slice($rows, 0, max(1, $limit));
     }
 
+    /** True when the owner set at least one category priority factor (M50). */
+    public function hasCategoryPriority(): bool
+    {
+        return $this->categoryPriority !== [];
+    }
+
     /**
-     * The largest priority factor among the product's categories; 1.0 when none is listed (M50).
+     * The largest priority factor among the product's categories; 1.0 when none is listed (M50). Also used
+     * for keyword-only answers and the intent fill order (M51, SearchController / Keyword::intentHits()).
      *
      * @param list<int> $ids
      */
-    private function categoryFactor(array $ids): float
+    public function categoryFactor(array $ids): float
     {
         if ($this->categoryPriority === [] || $ids === []) {
             return 1.0;

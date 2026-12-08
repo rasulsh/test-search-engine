@@ -486,6 +486,15 @@ final class Config
             'search.condition_enabled'        => ['bool', true],
             // M50: the owner's category priority factors (storage/category_priority.json) reorder results.
             'search.category_priority_enabled' => ['bool', true],
+            // M51: fewer final products than this, and the query names an intent-map key: that intent's products
+            // are appended after the ranked rows (category priority, stock, popularity). 0 turns the fill off.
+            'search.intent_fill_min_results'  => ['int', 5],
+            // M51: weight of the enrichment hints (normalized_hints, build.py --enrich), clearly below the tags.
+            // 0 = the hints never credit a word nor make a hit.
+            'search.hint_weight'              => ['float', 4.0],
+            // M51: query words (comma separated, normalized) the hints never match: switches off a bad hint word
+            // without a rebuild (the VPS vectors still hold it). Part of the result-cache version.
+            'search.hint_blocklist'           => ['string', ''],
             // A longer query is cut before the spell correction and the VPS call.
             'search.query_max_chars'          => ['int', 100],
             'search.query_max_tokens'         => ['int', 8],

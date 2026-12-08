@@ -40,13 +40,17 @@ are never filtered by it.
 
 ## Configuration
 
-Any OpenAI-compatible `/chat/completions` endpoint (env, see `.env.example`):
+Any OpenAI-compatible `/chat/completions` endpoint, or the Claude Messages API (env, see `.env.example`):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ALIAS_LLM_BASE_URL` | – | e.g. `https://api.openai.com/v1` |
-| `ALIAS_LLM_MODEL` | – | model name |
-| `ALIAS_LLM_API_KEY` | – | bearer key (never committed; CI uses a mock client) |
+| `ALIAS_LLM_PROVIDER` | `openai` | `openai` (OpenAI-compatible endpoint) or `anthropic` (Claude API, `https://api.anthropic.com/v1/messages`) |
+| `ALIAS_LLM_BASE_URL` | – | e.g. `https://api.openai.com/v1`; ignored with `anthropic` |
+| `ALIAS_LLM_MODEL` | – | model name, e.g. `gpt-4o-mini`, or `claude-opus-5-5` / `claude-sonnet-5-5` with `anthropic` |
+| `ALIAS_LLM_API_KEY` | – | bearer key, or the Claude API key (`x-api-key`) with `anthropic` (never committed; CI uses a mock client) |
+| `ALIAS_LLM_MAX_TOKENS` | 2048 | `anthropic` only: `max_tokens` of each request |
+| `ALIAS_LLM_EFFORT` | `low` | `anthropic` only: `output_config.effort` (`low` … `max`; empty = not sent) |
+| `ALIAS_LLM_PRICE_IN` / `_OUT` | unset | USD per million tokens, for `enrich.py`'s cost estimate |
 | `ALIAS_LLM_BATCH_SIZE` | 40 | names per request |
 | `ALIAS_MAX_VARIANTS` | 4 | Persian variants kept per name |
 | `ALIAS_MAX_VARIANT_CHARS` | 40 | longer variants are dropped |

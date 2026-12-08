@@ -104,7 +104,7 @@ def test_desc_index_chars_is_a_release_option(
     monkeypatch.setenv("SEARCH_DESC_INDEX_CHARS", "400")
     seen: dict[str, int] = {}
 
-    def fake_build(products, out_dir, config):  # type: ignore[no-untyped-def]
+    def fake_build(products, out_dir, config, hints=None):  # type: ignore[no-untyped-def]
         seen["chars"] = config["build"]["desc_index_chars"]
         raise SystemExit(0)
 
@@ -184,7 +184,7 @@ def test_release_vps_vectors_are_real_whatever_the_shell_says(
     # bundle is never embedded, so the VPS build is the only embedding call).
     seen: list[str] = []
 
-    def fake_vps(products, out_dir, config):  # type: ignore[no-untyped-def]
+    def fake_vps(products, out_dir, config, hints=None):  # type: ignore[no-untyped-def]
         seen.append(config["embedder"])
         return {"count": 0, "model": "m", "dim": 0, "embedder": config["embedder"]}
 

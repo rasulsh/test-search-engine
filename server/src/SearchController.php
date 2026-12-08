@@ -45,6 +45,12 @@ use Throwable;
  *
  * M21: every request logs its suggestion and tier; `debug` (see search()) adds
  * a per-result score breakdown to the response, never to the log.
+ *
+ * Intent (M51): the owner's intent map (bundle file, panel file over it) maps a query word to categories and
+ * tags. They feed the Ranker's match boosts, and when the final answer holds fewer than
+ * `intentFillMinResults` products, their products are appended after the ranked rows (the intent fill),
+ * ordered by category priority, stock and popularity. Without the semantic tier the category priority
+ * reorders the keyword hits within their match band, as the hybrid ranker's factor would.
  */
 final class SearchController
 {
@@ -79,6 +85,8 @@ final class SearchController
     private bool $forceMiss = false;
     private string $outcome = '';
     private bool $reachedVps = false;
+    /** Intent fill (M51): fewer final products than this get the intent map's products appended; 0 = off. */
+    private int $intentFillMinResults = 0;
 
     /**
      * @param callable(): Speller $spellerFactory Built lazily (a catalog scan),
@@ -137,6 +145,14 @@ final class SearchController
     public function withCategories(Categories $categories): self
     {
         $this->categories = $categories;
+
+        return $this;
+    }
+
+    /** The intent fill threshold (M51, search.intent_fill_min_results); 0 turns it off. */
+    public function withIntentFill(int $minResults): self
+    {
+        $this->intentFillMinResults = max(0, $minResults);
 
         return $this;
     }
@@ -244,6 +260,8 @@ final class SearchController
         };
         $priority = (bool) $search['category_priority_enabled']
             ? CategoryPriority::fromConfig($config)->runtime() : ['factors' => [], 'version' => ''];
+        $intentStore = IntentStore::fromConfig($config);
+        $intentVersion = $intentStore->cacheVersion();
 
         $controller = new self(
             $keyword,
@@ -277,13 +295,16 @@ final class SearchController
             (float) $search['semantic_min_score'],
             (int) $search['suggest_min_results'],
             $record ? ($cache ?? Cache::fromConfig($config)) : null,
-            IntentMap::fromDirectory($config['paths']['data']),
+            IntentMap::fromDirectory($config['paths']['data'], $intentStore->path()),
             (int) $search['intent_max_terms'],
             // The result-cache key carries every file a panel save changes, so no entry from before a save is served
-            // even when the flush that follows a category priority save fails.
+            // even when the flush that follows a category priority / intent map save fails.
             $synonyms->version() . ((string) $search['brand_blocklist'] === ''
                 ? '' : ':b' . substr(md5((string) $search['brand_blocklist']), 0, 8))
-                . ($priority['version'] === '' ? '' : ':p' . $priority['version']),
+                . ($priority['version'] === '' ? '' : ':p' . $priority['version'])
+                . ($intentVersion === '' ? '' : ':i' . $intentVersion)
+                . ((string) $search['hint_blocklist'] === ''
+                    ? '' : ':h' . substr(md5((string) $search['hint_blocklist']), 0, 8)),
             (int) $search['query_max_chars'],
             (int) $search['query_max_tokens'],
             (int) $search['result_cap'],
@@ -296,7 +317,7 @@ final class SearchController
             ) : null
         );
 
-        $controller->withCategories($categories);
+        $controller->withCategories($categories)->withIntentFill((int) $search['intent_fill_min_results']);
 
         return $record
             ? $controller->withCallLog(new VpsCallLog($pdo, (int) $config['vps']['log_retention_days']))
@@ -358,7 +379,9 @@ final class SearchController
                 $config['paths']['data'],
                 (float) $search['generic_df_ratio'],
                 (string) $search['stopwords']
-            )
+            ),
+            (float) $search['hint_weight'],
+            explode(',', (string) $search['hint_blocklist'])
         );
 
         return $keyword;
@@ -460,19 +483,15 @@ final class SearchController
             $results = $this->keyword->search($query, $limit, false);
             $timing['keyword'] += self::elapsedMs($stage);
         }
+        // Boost words, the intent map and the VPS query come from the text that produced the results: the applied
+        // suggestion when the literal query matched nothing.
+        $boostQuery = $applied && $didYouMean !== null ? $didYouMean : $normalized;
+        $intent = $this->intentFor($boostQuery);
         // A query of generic words only ("بازی خرید") has no keyword answer: the category / tag the owner's
-        // intent map names for it, if it names any. Other queries keep intent words as a boost (M34).
-        if ($results === [] && $this->intentMap !== null && $this->keyword->isGenericOnly($query)) {
-            $intent = $this->intentMap->resolve(
-                $didYouMean !== null && $applied ? $didYouMean : $normalized,
-                $this->intentMaxTerms
-            );
-            if ($intent['categories'] !== [] || $intent['tags'] !== []) {
-                // M50: a category the bundle knows is matched by id (any of the product's categories).
-                $known = $this->categories?->idsFor($intent['categories'])
-                    ?? ['ids' => [], 'unknown' => $intent['categories']];
-                $results = $this->keyword->intentHits($known['unknown'], $intent['tags'], $limit, $known['ids']);
-            }
+        // intent map names for it, if it names any. Other queries keep intent words as a boost (M34) and the
+        // intent fill below (M51).
+        if ($results === [] && $intent['keys'] !== [] && $this->keyword->isGenericOnly($query)) {
+            $results = $this->intentHits($intent, $limit);
         }
         $allTermsHits = $multiTerm && $skuIds === [] && $results !== [] && $this->keyword->requiresAllTerms()
             && !array_intersect([Keyword::MATCH_PARTIAL, Keyword::MATCH_INTENT], array_column($results, 'match_type'));
@@ -481,10 +500,7 @@ final class SearchController
         $productIds = $keywordIds;
         $cosineScores = null;
         $explanation = null;
-
-        // Boost words and the VPS query come from the text that produced the results: the applied
-        // suggestion when the literal query matched nothing.
-        $boostQuery = $applied && $didYouMean !== null ? $didYouMean : $normalized;
+        $keywordFactors = [];
 
         // Tier 2 is additive: only reshuffle when the VPS answered. Otherwise the
         // keyword ordering above stands.
@@ -503,15 +519,33 @@ final class SearchController
                 !$allTermsHits,
                 $this->keyword->variants($boostQuery),
                 $debug,
-                $this->intentMap?->resolve($boostQuery, $this->intentMaxTerms) ?? [],
+                $intent,
                 $recognized
             );
-        } elseif ($recognized !== null && $keywordIds !== []) {
-            [$productIds, $entityInfo] = $this->keywordOnlyEntities($recognized, $keywordIds, $skuIds);
+        } elseif (
+            $keywordIds !== [] && $this->signalsProvider !== null
+            && ($recognized !== null || $this->ranker?->hasCategoryPriority())
+        ) {
+            [$productIds, $entityInfo, $keywordFactors] = $this->keywordOnly($recognized, $results, $skuIds);
+        }
+
+        // Intent fill (M51): too few products, and the query names an intent: its products after the ranked rows.
+        $filled = $this->intentFill($intent, $productIds, $limit);
+        if ($filled !== []) {
+            $productIds = array_merge($productIds, array_column($filled, 'product_id'));
+            if ($cosineScores !== null) {
+                $cosineScores = array_merge($cosineScores, array_fill(0, count($filled), null));
+            }
         }
 
         $latencyMs = (int) round((microtime(true) - $start) * 1000);
-        $meta = $this->meta($boostQuery, $didYouMean, count($productIds), $entityInfo['brand_unmatched'] ?? []);
+        $meta = $this->meta(
+            $boostQuery,
+            $didYouMean,
+            count($productIds),
+            $entityInfo['brand_unmatched'] ?? [],
+            count($filled)
+        );
 
         // Logging is best-effort: a rejected log row (e.g. an over-long query
         // under strict SQL mode) must never fail the search itself.
@@ -542,7 +576,14 @@ final class SearchController
             $response['cosine_scores'] = $cosineScores;
         }
         if ($debug) {
-            $response['debug'] = $this->explain($results, $productIds, $semantic !== null, $explanation, $entityInfo);
+            $response['debug'] = $this->explain(
+                $results,
+                $productIds,
+                $semantic !== null,
+                $explanation,
+                $entityInfo,
+                ['intent' => $intent, 'filled' => $filled, 'factors' => $keywordFactors, 'query' => $boostQuery]
+            );
         }
 
         // A result served without the semantic tier that is configured (VPS down,
@@ -620,13 +661,18 @@ final class SearchController
      * suggestion was shown, whether the list hit the result cap.
      *
      * @param list<string> $brandUnmatched recognized brands none of the candidates carries
-     * @return array{expanded_q: ?string, alias_hit: bool, dym_shown: bool, is_capped: bool, brand_unmatched: ?string}
+     * @param int $intentFilled products the intent fill appended (M51)
+     * @return array{
+     *     expanded_q: ?string, alias_hit: bool, dym_shown: bool, is_capped: bool, brand_unmatched: ?string,
+     *     intent_filled: int
+     * }
      */
     private function meta(
         string $effectiveQuery,
         ?string $didYouMean,
         int $resultCount,
-        array $brandUnmatched = []
+        array $brandUnmatched = [],
+        int $intentFilled = 0
     ): array {
         $variants = array_map(
             static fn (array $tokens): string => implode(' ', $tokens),
@@ -639,6 +685,7 @@ final class SearchController
             'dym_shown'  => $didYouMean !== null,
             'is_capped'  => $this->resultCap > 0 && $resultCount >= $this->resultCap,
             'brand_unmatched' => $brandUnmatched === [] ? null : implode(',', $brandUnmatched),
+            'intent_filled' => $intentFilled,
         ];
     }
 
@@ -747,6 +794,7 @@ final class SearchController
             'dym_shown'    => is_string($response['did_you_mean']),
             'is_capped'    => (bool) ($meta['is_capped'] ?? false),
             'brand_unmatched' => is_string($meta['brand_unmatched'] ?? null) ? $meta['brand_unmatched'] : null,
+            'intent_filled' => (int) ($meta['intent_filled'] ?? 0),
         ]);
 
         return $response;
@@ -902,24 +950,167 @@ final class SearchController
     }
 
     /**
-     * Without the semantic tier: the keyword hits, those of another brand / platform than the query's
-     * after the rest (exact-SKU hits stay first), and the brand the query names when none of them carries it.
+     * Without the semantic tier: the keyword hits, those of another brand / platform than the query's after the
+     * rest (exact-SKU hits stay first), and the brand the query names when none of them carries it. With the
+     * owner's category priority (M51) the factor then reorders the hits within each run of one match band
+     * (and entity group): score x factor, as the hybrid ranker multiplies its relevance, so a priority never
+     * lifts a description mention above a product the query names.
      *
-     * @param array{brands: list<string>, typed?: list<string>, platforms: list<string>} $recognized
-     * @param list<int> $keywordIds
+     * @param array{brands: list<string>, typed?: list<string>, platforms: list<string>}|null $recognized
+     * @param list<array{product_id: int, score: float, match_type: string, title_match: bool,
+     *     spec_match: bool}> $results the keyword hits, in their order
      * @param list<int> $skuIds
-     * @return array{0: list<int>, 1: array<string, mixed>}
+     * @return array{0: list<int>, 1: ?array<string, mixed>, 2: array<int, float>} the ids, the entity info and
+     *         each reordered id's category factor
      */
-    private function keywordOnlyEntities(array $recognized, array $keywordIds, array $skuIds): array
+    private function keywordOnly(?array $recognized, array $results, array $skuIds): array
     {
+        $keywordIds = array_column($results, 'product_id');
         $signals = ($this->signalsProvider)($keywordIds);
-        $entity = $this->entities->statuses($recognized, $signals);
+        $entity = $recognized === null ? [] : $this->entities->statuses($recognized, $signals);
         $rest = array_values(array_diff($keywordIds, $skuIds));
+        if ($recognized !== null) {
+            $rest = QueryEntities::reorder($rest, $entity);
+        }
+        $factors = [];
+        if ($this->ranker?->hasCategoryPriority()) {
+            foreach ($rest as $id) {
+                $factors[$id] = $this->ranker->categoryFactor($signals[$id]['category_ids'] ?? []);
+            }
+            $rest = self::priorityOrder($rest, array_column($results, null, 'product_id'), $factors, $entity);
+        }
 
         return [
-            array_merge($skuIds, QueryEntities::reorder($rest, $entity)),
-            self::entityInfo($recognized, $entity, $signals),
+            array_merge($skuIds, $rest),
+            $recognized === null ? null : self::entityInfo($recognized, $entity, $signals),
+            $factors,
         ];
+    }
+
+    /**
+     * Each run of consecutive ids in one entity group and match band (partial, intent, title, other field,
+     * description) sorted by keyword score x category factor, stably; a run whose factors are all equal keeps
+     * its order.
+     *
+     * @param list<int> $ids
+     * @param array<int, array{score: float, match_type: string, title_match: bool, spec_match: bool}> $hits
+     * @param array<int, float> $factors
+     * @param array<string, mixed> $entity
+     * @return list<int>
+     */
+    private static function priorityOrder(array $ids, array $hits, array $factors, array $entity): array
+    {
+        $band = static function (int $id) use ($hits, $entity): string {
+            $hit = $hits[$id] ?? null;
+            $kind = match (true) {
+                $hit === null => 'x',
+                $hit['match_type'] === Keyword::MATCH_PARTIAL => 'p',
+                $hit['match_type'] === Keyword::MATCH_INTENT => 'i',
+                $hit['title_match'] => 't',
+                $hit['spec_match'] => 's',
+                default => 'd',
+            };
+
+            return QueryEntities::rank($id, $entity) . $kind;
+        };
+        $runs = [];
+        $last = null;
+        foreach ($ids as $id) {
+            $key = $band($id);
+            if ($key !== $last) {
+                $runs[] = [];
+                $last = $key;
+            }
+            $runs[count($runs) - 1][] = $id;
+        }
+        $ordered = [];
+        foreach ($runs as $run) {
+            if (count(array_unique(array_map(static fn (int $id): string => (string) $factors[$id], $run))) > 1) {
+                $position = array_flip($run);
+                $value = static fn (int $id): float => ($hits[$id]['score'] ?? 0.0) * $factors[$id];
+                usort($run, static fn (int $a, int $b): int =>
+                    [$value($b), $position[$a]] <=> [$value($a), $position[$b]]);
+            }
+            array_push($ordered, ...$run);
+        }
+
+        return $ordered;
+    }
+
+    /**
+     * The intent map's answer for the query (M51): its categories as names (for the Ranker's match boost) and as
+     * ids (for intentHits, through categories.json), its tags, the keys found, and the category names no id
+     * stands for (matched by name, a bundle from before M50).
+     *
+     * @return array{categories: list<string>, tags: list<string>, category_ids: list<int>, keys: list<string>,
+     *     unknown: list<string>}
+     */
+    private function intentFor(string $query): array
+    {
+        $none = ['categories' => [], 'tags' => [], 'category_ids' => [], 'keys' => [], 'unknown' => []];
+        if ($this->intentMap === null || $query === '') {
+            return $none;
+        }
+        $resolved = $this->intentMap->resolve($query, $this->intentMaxTerms);
+        if ($resolved['keys'] === []) {
+            return $none;
+        }
+        $known = $this->categories?->idsFor($resolved['categories'])
+            ?? ['ids' => [], 'unknown' => $resolved['categories']];
+
+        return [
+            'categories' => array_values(array_unique(array_merge(
+                $resolved['categories'],
+                $this->categories?->names($resolved['category_ids']) ?? []
+            ))),
+            'tags' => $resolved['tags'],
+            'category_ids' => array_values(array_unique(array_merge($resolved['category_ids'], $known['ids']))),
+            'keys' => $resolved['keys'],
+            'unknown' => $known['unknown'],
+        ];
+    }
+
+    /**
+     * The products of an intent (Keyword::intentHits), ordered by category priority when the owner set one.
+     *
+     * @param array{tags: list<string>, category_ids: list<int>, unknown: list<string>} $intent intentFor()
+     * @return list<array<string, mixed>>
+     */
+    private function intentHits(array $intent, ?int $limit): array
+    {
+        return $this->keyword->intentHits(
+            $intent['unknown'],
+            $intent['tags'],
+            $limit,
+            $intent['category_ids'],
+            $this->ranker?->hasCategoryPriority() ? [$this->ranker, 'categoryFactor'] : null
+        );
+    }
+
+    /**
+     * The intent fill (M51): when the answer holds fewer than intentFillMinResults products and the query names
+     * an intent, that intent's products not already in it, up to the request's limit.
+     *
+     * @param array{keys: list<string>, tags: list<string>, category_ids: list<int>, unknown: list<string>} $intent
+     * @param list<int> $productIds the answer so far
+     * @return list<array<string, mixed>> the intent hits to append, in order
+     */
+    private function intentFill(array $intent, array $productIds, ?int $limit): array
+    {
+        $effectiveLimit = $limit !== null ? max(1, $limit) : $this->defaultLimit;
+        $need = $effectiveLimit - count($productIds);
+        if (
+            $this->intentFillMinResults === 0 || count($productIds) >= $this->intentFillMinResults
+            || $intent['keys'] === [] || $need <= 0
+        ) {
+            return [];
+        }
+        $present = array_flip($productIds);
+
+        return array_slice(array_values(array_filter(
+            $this->intentHits($intent, $need + count($productIds)),
+            static fn (array $hit): bool => !isset($present[$hit['product_id']])
+        )), 0, $need);
     }
 
     /**
@@ -970,6 +1161,9 @@ final class SearchController
      * @param list<int> $productIds the returned ids, in order
      * @param array<int, array<string, mixed>>|null $scored hybrid detail per id
      * @param array<string, mixed>|null $entityInfo the brands / platforms recognized (M44)
+     * @param array{intent?: array<string, mixed>, filled?: list<array<string, mixed>>, factors?: array<int, float>,
+     *     query?: string} $m51 the intent map's answer, the intent-fill rows, the keyword-only category factors
+     *     and the query the hints are matched against
      * @return array<string, mixed>
      */
     private function explain(
@@ -977,13 +1171,36 @@ final class SearchController
         array $productIds,
         bool $hybrid,
         ?array $scored,
-        ?array $entityInfo = null
+        ?array $entityInfo = null,
+        array $m51 = []
     ): array {
         $hits = array_column($results, null, 'product_id');
+        $filled = [];
+        foreach ($m51['filled'] ?? [] as $hit) {
+            $hits[$hit['product_id']] = $hit;
+            $filled[$hit['product_id']] = true;
+        }
+        $factors = $m51['factors'] ?? [];
+        foreach ($hits as $id => $hit) {
+            if (isset($hit['category_factor']) && !isset($factors[$id])) {
+                $factors[$id] = $hit['category_factor']; // intent hits ordered by the priority (M51)
+            }
+        }
+        $hints = $this->keyword->hintMatches($productIds, $this->keyword->variants((string) ($m51['query'] ?? '')));
         $rows = [];
         foreach ($productIds as $rank => $id) {
             $hit = $hits[$id] ?? null;
-            $rows[] = [
+            $extra = [];
+            if (isset($filled[$id])) {
+                $extra['tier'] = 'intent'; // appended by the intent fill, after the ranked rows (M51)
+            }
+            if (isset($factors[$id])) {
+                $extra['category_factor'] = round($factors[$id], 4); // keyword-only priority (M51)
+            }
+            if (isset($hints[$id])) {
+                $extra['hints'] = $hints[$id];
+            }
+            $rows[] = $extra + [
                 'product_id' => $id,
                 'rank'       => $rank + 1,
                 'keyword_hit' => $hit === null ? null : [
@@ -1000,10 +1217,20 @@ final class SearchController
             ];
         }
 
+        $intent = $m51['intent'] ?? [];
+
         return [
             'tier'     => $hybrid ? Logger::TIER_HYBRID : Logger::TIER_KEYWORD_ONLY,
             'settings' => $this->ranker?->settings(),
             'entities' => $entityInfo,
+            'intent'   => ($intent['keys'] ?? []) === [] ? null : [
+                'keys'         => $intent['keys'],
+                'category_ids' => $intent['category_ids'],
+                'categories'   => $intent['categories'],
+                'tags'         => $intent['tags'],
+                'fill_min'     => $this->intentFillMinResults,
+                'filled'       => count($filled),
+            ],
             'results'  => $rows,
         ];
     }

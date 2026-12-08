@@ -89,6 +89,10 @@ final class SettingRules
             'search.entity_demote'            => ['min' => 0, 'max' => 1, 'step' => 0.01, 'unit' => 'ratio'],
             'search.condition_enabled'        => [],
             'search.category_priority_enabled' => [],
+            // M51: 0 = off; the request's limit bounds the fill anyway.
+            'search.intent_fill_min_results'  => $count(0, 1000),
+            'search.hint_weight'              => $weight,
+            'search.hint_blocklist'           => ['format' => 'csv'],
             'search.query_max_chars'          => $count(1, 1000, 'chars'),
             'search.query_max_tokens'         => $count(1, 100),
             'search.result_cap'               => $count(0, 100000),

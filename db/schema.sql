@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS products (
     -- M50: the product's category ids, sorted, comma separated ("12,40"); matched
     -- with FIND_IN_SET. Empty for a bundle built from an export without them.
     category_ids     VARCHAR(1024)   NOT NULL DEFAULT '',
+    -- M51: shopper keywords per product from the offline enrichment (pipeline/enrich.py, build.py
+    -- --enrich), each normalized, joined by " | ". Empty without --enrich. A searched field of its
+    -- own (search.hint_weight, below the tags); search.hint_blocklist ignores words at query time.
+    normalized_hints TEXT            NOT NULL DEFAULT (''),
     PRIMARY KEY (product_id),
     KEY idx_model (model),
     KEY idx_normalized_sku (normalized_sku),
@@ -60,7 +64,7 @@ CREATE TABLE IF NOT EXISTS products (
     -- Column order is the order Keyword.php lists in MATCH(): keep them in sync.
     FULLTEXT KEY ft_normalized (
         normalized_title, normalized_tags, normalized_brand, normalized_category,
-        normalized_specs, normalized_desc
+        normalized_specs, normalized_hints, normalized_desc
     )
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
@@ -100,6 +104,8 @@ CREATE TABLE IF NOT EXISTS search_logs (
     brand_unmatched VARCHAR(190)   DEFAULT NULL,
     -- 4th and later identical page-1 rows of one session (or query) within 60 s; left out of "a search".
     is_burst       TINYINT(1)      NOT NULL DEFAULT 0,
+    -- M51: how many intent-map products were appended after the ranked rows (intent fill); 0 = none.
+    intent_filled  SMALLINT UNSIGNED NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
     KEY idx_ts (ts),
     -- M31: keeps the analytics zero-result window scan and grouped counts cheap.

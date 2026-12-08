@@ -224,7 +224,7 @@ final class EvalToolTest extends DatabaseTestCase
         ]);
 
         self::assertSame(0, $code, $out);
-        self::assertStringContainsString('4 queries', $out);
+        self::assertStringContainsString('5 queries', $out);
         self::assertStringContainsString('zero-result rate', $out);
     }
 }

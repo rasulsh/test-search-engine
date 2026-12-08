@@ -13,6 +13,19 @@ from typing import Any
 from normalize import NORMALIZATION_VERSION
 
 
+def _price(raw: str) -> float | None:
+    """A USD-per-million-tokens price from the environment: '' = not set."""
+    if not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"ALIAS_LLM_PRICE_IN / _OUT must be a number, not {raw!r}") from None
+    if value < 0:
+        raise ValueError(f"ALIAS_LLM_PRICE_IN / _OUT must not be negative, not {raw!r}")
+    return value
+
+
 def load() -> dict[str, Any]:
     return {
         # The cPanel bundle carries no vectors and no model since M42; /reload checks the
@@ -46,16 +59,40 @@ def load() -> dict[str, Any]:
             "fp16": os.getenv("SEARCH_EMBED_FP16", "auto"),
             "batch_size": int(os.getenv("SEARCH_EMBED_BATCH_SIZE", "16")),
         },
-        # Offline alias generator (gen_aliases.py, docs/ALIASES.md): any
-        # OpenAI-compatible chat endpoint. Never read at search time.
+        # Offline LLM scripts (gen_aliases.py, gen_intents.py, enrich.py;
+        # docs/PIPELINE.md#llm-provider). Never read at search time.
         "alias_llm": {
+            # openai (any OpenAI-compatible /chat/completions) or anthropic (the Claude
+            # Messages API, fixed endpoint: base_url is ignored).
+            "provider": os.getenv("ALIAS_LLM_PROVIDER", "openai"),
             "base_url": os.getenv("ALIAS_LLM_BASE_URL", ""),
             "model": os.getenv("ALIAS_LLM_MODEL", ""),
             "api_key": os.getenv("ALIAS_LLM_API_KEY", ""),
+            "max_tokens": int(os.getenv("ALIAS_LLM_MAX_TOKENS", "2048")),
+            # anthropic only: output_config.effort (low, medium, high, xhigh, max; "" = not sent).
+            "effort": os.getenv("ALIAS_LLM_EFFORT", "low"),
+            # USD per million input / output tokens, for the cost estimate (unset = tokens only).
+            "price_in": _price(os.getenv("ALIAS_LLM_PRICE_IN", "")),
+            "price_out": _price(os.getenv("ALIAS_LLM_PRICE_OUT", "")),
             "batch_size": int(os.getenv("ALIAS_LLM_BATCH_SIZE", "40")),
             "max_variants": int(os.getenv("ALIAS_MAX_VARIANTS", "4")),
             "max_variant_chars": int(os.getenv("ALIAS_MAX_VARIANT_CHARS", "40")),
             "max_name_chars": int(os.getenv("ALIAS_MAX_NAME_CHARS", "60")),
+        },
+        # Offline product enrichment (enrich.py, M51): the same LLM endpoint as alias_llm.
+        "enrich": {
+            "batch_size": int(os.getenv("ENRICH_BATCH_SIZE", "25")),
+            "max_hints": int(os.getenv("ENRICH_MAX_HINTS", "8")),
+            "max_words": int(os.getenv("ENRICH_MAX_WORDS", "3")),
+            "max_chars": int(os.getenv("ENRICH_MAX_CHARS", "40")),
+            "retries": int(os.getenv("ENRICH_RETRIES", "3")),
+            "backoff_seconds": float(os.getenv("ENRICH_BACKOFF_SECONDS", "2")),
+            # Generic shop words never kept as a hint (comma separated); the server's
+            # search.hint_blocklist drops more at query time.
+            "blocklist": [w.strip() for w in os.getenv(
+                "ENRICH_BLOCKLIST",
+                "بازی,خرید,اورجینال,اصل,ارزان,قیمت,فروش,جدید,محصول,کالا,گیمینگ,بهترین,تخفیف,ارسال",
+            ).split(",") if w.strip()],
         },
         "keyword": {
             # Tokens shorter than this are ignored when building the dictionaries.

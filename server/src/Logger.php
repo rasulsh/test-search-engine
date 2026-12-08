@@ -84,7 +84,8 @@ final class Logger
      *     lat_spell_ms?: ?int,
      *     is_suspicious?: bool,
      *     brand_unmatched?: ?string,
-     *     is_burst?: bool
+     *     is_burst?: bool,
+     *     intent_filled?: int
      * } $entry
      */
     public function log(array $entry): void
@@ -141,6 +142,8 @@ final class Logger
                 : null,
             'is_duplicate'   => $this->isDuplicate($session, $values['normalized_q'], $page) ? 1 : 0,
             'is_burst'       => $this->isBurst($session, $values['normalized_q'], $page) ? 1 : 0,
+            // M51: intent-map products appended after the ranked rows (SearchController's intent fill).
+            'intent_filled'  => max(0, min(65535, (int) ($entry['intent_filled'] ?? 0))),
         ];
 
         // Fewest columns last: the full row, then without v2, then without M26, then the original.
@@ -259,7 +262,8 @@ final class Logger
                     ADD COLUMN IF NOT EXISTS is_suspicious TINYINT(1) NOT NULL DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS is_duplicate TINYINT(1) NOT NULL DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS brand_unmatched VARCHAR(190) DEFAULT NULL,
-                    ADD COLUMN IF NOT EXISTS is_burst TINYINT(1) NOT NULL DEFAULT 0"
+                    ADD COLUMN IF NOT EXISTS is_burst TINYINT(1) NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS intent_filled SMALLINT UNSIGNED NOT NULL DEFAULT 0"
             );
         } catch (PDOException) {
             // Another request added them first, or the user cannot alter.

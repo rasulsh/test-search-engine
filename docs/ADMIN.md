@@ -66,8 +66,11 @@ plain cPanel hosting (no proxy in front), leave it empty.
 | `settings` | The settings page (M46), below: view and change the server configuration. |
 | `aliases` | The alias manager (M41), below. |
 | `categories` | Category priority (M50, "اولویت دسته‌ها"), [below](#category-priority-page-m50). |
+| `intents` | The intent map (M51, "نیت جستجو"), [below](#intent-page-m51). |
 | `synonyms` | Read-only `synonyms.json`; "which groups hold term X" across alias and synonym groups with the merged result; "copy to aliases". Hand edits of `synonyms.json` are lost on the next build; to drop a bad generated group, put a term of it in `search.synonym_blocklist` in `config.php` (owner aliases are never filtered). |
-| `tester` | A search without a log row and without the result cache: tier, did-you-mean, the top 10 titles (or 50, link under the table) with match type and the category priority factor the blend applied (M50; `—` without the semantic tier). Ranked at the storefront's depth (`GoldenEval::STOREFRONT_DEPTH`, 300) and cut afterwards, so the order is the one shoppers see ([EVALUATION.md](EVALUATION.md#depth-vs-k)). |
+| `tester` | A search without a log row and without the result cache: tier, did-you-mean, the top 10 titles (or 50, link under the table) with match type (`intent_fill` for a row the intent fill appended, M51), the category priority factor (the blend's in hybrid
+answers, M50; since M51 also the keyword-only reorder's) and the enrichment hints a query word matched (M51); above the table the
+intent keys the query named, their categories / tags and how many rows the fill appended. Ranked at the storefront's depth (`GoldenEval::STOREFRONT_DEPTH`, 300) and cut afterwards, so the order is the one shoppers see ([EVALUATION.md](EVALUATION.md#depth-vs-k)). |
 | `analytics` | The M35/M38 dashboard. It counts a row as a search only when it is not a repeat submit, is page 1, is not a `source = 'filter'` reload and not part of a burst; the tile "requests logged / counted as searches" shows how many rows were left out (the logs page still lists them all). `?p=analytics&format=json` is the same JSON as before (byte-identical, covered by `AnalyticsJsonCompatTest`), now needing a session: 401 `{"error":"unauthorized"}` without one. |
 | `vps` | The VPS page ([below](#vps-page)): every PHP -> VPS call with its outcome and timings. |
 | `logs` | Recent / zero-result / slowest `search_logs` rows, paginated. |
@@ -226,6 +229,35 @@ Recovery: delete `storage/category_priority.json` (or copy a backup over it).
 | --- | --- |
 | ![categories light](img/admin/categories-light.png) | ![categories dark](img/admin/categories-dark.png) |
 
+<a id="intent-page-m51"></a>
+## Intent map page (M51)
+
+`?p=intents` ("نیت جستجو") edits the owner's intent map ([SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#intent-map)): a word
+the shopper types that no product's text holds, mapped to categories and / or tags. It writes
+`server/storage/intent_map.json`, which is merged over the bundle's `intent_map.json` (the panel's entry wins per key).
+
+- **List.** Every live entry, the bundle's and the panel's (source column), with its key in normalized form, its
+  categories and tags; a filter box. A panel entry has **edit**, **test** and **delete**; a bundle entry has **test**
+  and **override** (saving it in the panel replaces the bundle's entry for that key).
+- **Add / edit.** The key (normalized on save: one to 4 words, at most 60 characters), categories picked from the
+  bundle's `categories.json` (a filterable checkbox list; the panel stores ids), and tags, one per line or separated by
+  commas. Every tag must exist in the live products table (a whole-word match on `normalized_tags`); an unknown tag or
+  category, an empty entry or more than 20 of either is refused with the field's message and nothing is saved.
+- **Test.** What `IntentMap::resolve()` returns for the key and the first products the full search returns for it
+  (the tester's controller: no log row, no result cache), with the intent-fill rows marked.
+- **Import candidates.** Paste the JSON of `pipeline/gen_intents.py` (or any intent map, at most 256 KB / 500 entries),
+  **preview**: every entry is checked like a save (category names are mapped to ids through `categories.json`), shown
+  with its errors, and whether it would replace a live entry; tick the entries to keep and **save the accepted**. Only
+  valid, ticked entries are written; nothing is saved by the preview.
+
+Every POST carries the CSRF token; a save goes through a lock, a version check (a stale form is refused), a timestamped
+backup under `storage/backups/intent_map-*.json` (the newest `admin.settings_backups` stay) and an atomic rename, and
+writes one `intent_map_save` audit row (operation, the keys touched, how many entries the file holds, and the flush /
+warm-up outcome). A save that changes the file flushes the result cache and flags a warm-up with reason `intent_map`
+(`AdminOps::refreshResults()`); the result-cache key also carries the file's version, so a save is live on the next
+request even when the flush fails. A missing or corrupt file is "no panel entry" (the page says so; the bundle's
+entries still apply). Recovery: delete `storage/intent_map.json` (or copy a backup over it).
+
 ## Settings page (M46)
 
 `?p=settings` shows every tunable of the server configuration and changes the ones that are safe to change from a
@@ -301,7 +333,9 @@ result cache; it is not repeated per row.
 
 **After saving.** The change is live from the next request (no reload, no rebuild). If a changed key can alter which
 products a query returns (`search.*`, `vps.url`, `vps.timeout_ms`), the page says so and links to the Operations page:
-the result cache is **not** flushed automatically because its key does not carry every setting.
+the result cache is **not** flushed automatically because its key does not carry every setting. **Exception (M51):** a save
+or restore that changes `search.hint_blocklist`, `search.hint_weight` or `search.intent_fill_min_results` flushes the result
+cache itself and flags a warm-up (reason `hint_blocklist` when that key changed, else `settings`), like the category page.
 
 **History tab.** Every save or restore keeps the previous `settings.json` in `storage/backups/` (newest
 `admin.settings_backups`), with a diff against the current settings and a one-click restore. A restore is itself backed
@@ -346,6 +380,7 @@ start with the same card size.
 | `src/VpsCallLog.php`, `VpsCallReport.php` | the `vps_calls` writer (never throws, purges) and the page's read-only queries and CSV rows |
 | `src/AdminVps.php`, `AdminVpsViews.php` | "Probe now" and the VPS page's HTML (inline SVG strips, no script) |
 | `src/AdminCategories.php`, `CategoryPriority.php`, `Categories.php` | the category priority page (save / reset, audit, HTML), its versioned file with backups, the bundle's `categories.json` (M50) |
+| `src/AdminIntents.php`, `AdminIntentsViews.php`, `IntentStore.php` | the intent map page (add / edit / delete, import preview, test, audit, HTML) and its versioned file with backups (M51) |
 | `src/AdminStrings.php` | **every Persian string and help text**; edit wording here only |
 
 Theme: follows the system until the toggle is used; the choice is stored in `localStorage` (`admin-theme`, guarded

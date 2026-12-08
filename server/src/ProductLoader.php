@@ -45,12 +45,12 @@ final class ProductLoader
                 (product_id, title, description, normalized_title, normalized_desc, normalized_specs,
                  normalized_tags, normalized_brand, normalized_category, normalized_collapsed,
                  brand, category, model, sku, normalized_sku, price, stock, url, image, popularity,
-                 category_ids)
+                 category_ids, normalized_hints)
              VALUES
                 (:product_id, :title, :description, :normalized_title, :normalized_desc, :normalized_specs,
                  :normalized_tags, :normalized_brand, :normalized_category, :normalized_collapsed,
                  :brand, :category, :model, :sku, :normalized_sku, :price, :stock, :url, :image, :popularity,
-                 :category_ids)"
+                 :category_ids, :normalized_hints)"
         );
 
         $count = 0;
@@ -92,6 +92,11 @@ final class ProductLoader
                 'popularity'       => (int) ($row['popularity'] ?? 0),
                 // M50: comma separated category ids, as build.py writes them.
                 'category_ids'     => (string) ($row['category_ids'] ?? ''),
+                // M51: enrichment hints, each normalized, joined like build.py (Keyword::HINT_SEPARATOR).
+                'normalized_hints' => implode(Keyword::HINT_SEPARATOR, array_filter(array_map(
+                    $this->normalize,
+                    is_array($row['hints'] ?? null) ? $row['hints'] : array_filter([(string) ($row['hints'] ?? '')])
+                ), static fn (string $hint): bool => $hint !== '')),
             ]);
             $count++;
         }

@@ -9,7 +9,9 @@ namespace App;
  * {@see SettingsValidator} and {@see SettingsStore} (atomic, versioned, backed up); a saved change leaves one
  * audit row holding only the names of the changed keys. Nothing here touches config.php, a credential, the
  * bundle or the result cache: the next request reads settings.json, and the page tells the owner when the
- * result cache is worth flushing.
+ * result cache is worth flushing. M51: a change to one of {@see REFRESH_KEYS} (the hint blocklist and weight,
+ * the intent fill threshold) flushes the result cache and asks for a warm-up itself
+ * ({@see AdminOps::refreshResults()}, reason `hint_blocklist` when that key changed, else `settings`).
  */
 final class AdminSettings
 {
@@ -18,6 +20,9 @@ final class AdminSettings
     private const MAX_VALUE_BYTES = 8192;
     /** admin_audit.detail holds 512 characters and cuts there, which would leave broken JSON. */
     private const AUDIT_BUDGET = 400;
+
+    /** Keys whose change refreshes the result cache on save (M51). */
+    public const REFRESH_KEYS = ['search.hint_blocklist', 'search.hint_weight', 'search.intent_fill_min_results'];
 
     private SettingsStore $store;
 
@@ -30,7 +35,8 @@ final class AdminSettings
         private readonly array $fileOverrides,
         private readonly Audit $audit,
         private readonly string $ip,
-        ?SettingsStore $store = null
+        ?SettingsStore $store = null,
+        private readonly ?AdminOps $ops = null
     ) {
         $this->store = $store ?? SettingsStore::fromConfig($config);
     }
@@ -101,15 +107,16 @@ final class AdminSettings
             return ['status' => $e->reason() === 'unknown_backup' ? 'io' : $e->reason()] + $result;
         }
         $keys = array_column($result['changes'], 'key');
+        $refresh = $this->refresh($keys);
         $this->audit->write($this->ip, Audit::SETTINGS_SAVE, self::auditDetail($keys, [
             'reset' => count(array_filter($result['changes'], static fn (array $c): bool => $c['reset'])),
-        ]));
+        ] + $refresh));
 
         return [
             'status' => 'saved',
             'version' => $new,
-            'flush' => array_filter($keys, [SettingRules::class, 'affectsResults']) !== [],
-        ] + $result;
+            'flush' => self::flushAdvised($keys, $refresh),
+        ] + $refresh + $result;
     }
 
     /**
@@ -243,13 +250,15 @@ final class AdminSettings
             return ['status' => $e->reason()];
         }
         $keys = self::differing($before, $this->store->read()['values']);
-        $this->audit->write($this->ip, Audit::SETTINGS_RESTORE, self::auditDetail($keys, ['backup' => $backup]));
+        $refresh = $this->refresh($keys);
+        $this->audit->write($this->ip, Audit::SETTINGS_RESTORE, self::auditDetail($keys, ['backup' => $backup]
+            + $refresh));
 
         return [
             'status' => 'restored',
             'version' => $new,
-            'flush' => array_filter($keys, [SettingRules::class, 'affectsResults']) !== [],
-        ];
+            'flush' => self::flushAdvised($keys, $refresh),
+        ] + $refresh;
     }
 
     /**
@@ -317,6 +326,36 @@ final class AdminSettings
      * @param list<string> $keys
      * @param array<string, mixed> $extra
      */
+    /**
+     * M51: flush the result cache and flag a warm-up when a key of REFRESH_KEYS changed (nothing otherwise).
+     *
+     * @param list<string> $keys the changed keys
+     * @return array{cache_flushed?: bool, warm_requested?: bool}
+     */
+    private function refresh(array $keys): array
+    {
+        $hit = array_intersect($keys, self::REFRESH_KEYS);
+        if ($hit === [] || $this->ops === null) {
+            return [];
+        }
+
+        $reason = in_array('search.hint_blocklist', $hit, true) ? 'hint_blocklist' : 'settings';
+
+        return $this->ops->refreshResults($reason);
+    }
+
+    /**
+     * The page advises a manual flush when a result-affecting key changed and the save did not flush already.
+     *
+     * @param list<string> $keys
+     * @param array<string, mixed> $refresh
+     */
+    private static function flushAdvised(array $keys, array $refresh): bool
+    {
+        return ($refresh['cache_flushed'] ?? false) !== true
+            && array_filter($keys, [SettingRules::class, 'affectsResults']) !== [];
+    }
+
     private static function auditDetail(array $keys, array $extra): string
     {
         $shown = [];

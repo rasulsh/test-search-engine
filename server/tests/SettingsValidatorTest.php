@@ -272,6 +272,15 @@ final class SettingsValidatorTest extends TestCase
         self::assertSame([], $this->validate(['search.keyword_weight' => '0'])['warnings']);
     }
 
+    public function testAHintWeightAtOrAboveTheTagWeightWarns(): void
+    {
+        $result = $this->validate(['search.hint_weight' => '8']);
+        self::assertSame(['search.hint_weight#hint_over_tag'], self::codes($result, 'warnings'));
+        self::assertSame([], $this->validate(['search.hint_weight' => '7.9'])['warnings']);
+        $tag = $this->validate(['search.tag_weight' => '3']);
+        self::assertSame(['search.hint_weight#hint_over_tag'], self::codes($tag, 'warnings'));
+    }
+
     public function testRedisTtlRelations(): void
     {
         $zero = $this->validate(['redis.ttl_zero' => '90000']);

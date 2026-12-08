@@ -108,6 +108,14 @@ use PDOException;
  * spaced fields, then merged as a name hit scored collapse_weight, below a
  * regular title match. A live table without the column is searched without it
  * until the next reload.
+ *
+ * Hints (M51): normalized_hints holds the shopper keywords the offline enrichment gave a product
+ * (genre, theme, nicknames: "کامیونی" for a truck simulator), a field of its own after the specs,
+ * credited hint_weight (below the tags). A hint word is never a name: a hit through it is in the
+ * structured band, never `name_all`. A query word in hint_blocklist (or every word, when
+ * hint_weight is 0) is not credited from the hints and a row that holds it ONLY there is not a
+ * hit, so a bad hint word is switched off without a rebuild. A live table without the column
+ * (a bundle from before M51) is searched without it.
  */
 final class Keyword
 {
@@ -143,6 +151,9 @@ final class Keyword
     private float $softAndPartialPenalty;
     private int $softAndCandidateCap;
     private ?TokenStats $stats;
+    private float $hintWeight;
+    /** @var array<string, true> normalized query words the hints never match (search.hint_blocklist) */
+    private array $hintBlocked = [];
 
     public const MATCH_SKU = 'sku';
     public const MATCH_ALIAS = 'alias';
@@ -155,6 +166,10 @@ final class Keyword
     public const MATCH_PARTIAL = 'partial';
     private const TAGS_COLUMN = 'normalized_tags';
     private const SPECS_COLUMN = 'normalized_specs';
+    /** Added in M51 (enrichment hints); a live table from an older bundle lacks it. */
+    private const HINTS_COLUMN = 'normalized_hints';
+    /** Separator of the hint phrases in normalized_hints (pipeline/build.py HINT_SEPARATOR). */
+    public const HINT_SEPARATOR = ' | ';
     /** Columns added in M21; a live table from an older bundle lacks them. */
     private const M21_COLUMNS = [self::TAGS_COLUMN, 'normalized_brand', 'normalized_category'];
     /** Covering index for the title-only variant scan (db/schema.sql). */
@@ -164,6 +179,8 @@ final class Keyword
     /** SKU hits outrank any text score (title band tops out near title_weight + phrase_bonus). */
     private const SKU_EXACT_SCORE = 2000000.0;
     private const SKU_PREFIX_SCORE = 1000000.0;
+    /** intentHits() with a priority order reads at most this many products before sorting them (M51). */
+    private const INTENT_SCAN_CAP = 2000;
     /** Longest collapsed query that is regex-verified (longer ones are not product names). */
     private const COLLAPSED_QUERY_MAX = 64;
 
@@ -206,7 +223,9 @@ final class Keyword
         float $softAndPartialPenalty = 0.5,
         int $softAndCandidateCap = 100,
         int $facetMinProducts = 20,
-        ?TokenStats $stats = null
+        ?TokenStats $stats = null,
+        float $hintWeight = 4.0,
+        array $hintBlocklist = []
     ) {
         $this->pdo = $pdo;
         $this->table = Identifier::quote($productsTable);
@@ -224,7 +243,14 @@ final class Keyword
             ['normalized_brand', max(0.0, $brandWeight)],
             ['normalized_category', max(0.0, $categoryWeight)],
             [self::SPECS_COLUMN, max(0.0, $specWeight)],
+            [self::HINTS_COLUMN, max(0.0, $hintWeight)],
         ];
+        $this->hintWeight = max(0.0, $hintWeight);
+        foreach ($hintBlocklist as $entry) {
+            foreach (Tokenizer::split(($this->normalize)((string) $entry)) as $word) {
+                $this->hintBlocked[$word] = true;
+            }
+        }
         $this->synonyms = $synonyms;
         $this->maxVariants = max(1, $maxVariants);
         $this->requireAllTerms = $requireAllTerms;
@@ -685,13 +711,21 @@ final class Keyword
     }
 
     /**
-     * Stop searching the newest generation of extra columns: the M21 ones
-     * first, then specs. False when none are left to drop.
+     * Stop searching the newest generation of extra columns: the M51 hints first, then the M21
+     * ones, then specs. False when none are left to drop.
      */
     private function dropNewestFields(): bool
     {
         if ($this->fields === []) {
             return false;
+        }
+        if ($this->hasHints()) {
+            $this->fields = array_values(array_filter(
+                $this->fields,
+                static fn (array $field): bool => $field[0] !== self::HINTS_COLUMN
+            ));
+
+            return true;
         }
         $older = array_values(array_filter(
             $this->fields,
@@ -700,6 +734,17 @@ final class Keyword
         $this->fields = count($older) === count($this->fields) ? [] : $older;
 
         return true;
+    }
+
+    private function hasHints(): bool
+    {
+        return in_array(self::HINTS_COLUMN, array_column($this->fields, 0), true);
+    }
+
+    /** True when the hints field may credit this (FULLTEXT-sized) query word. */
+    private function hintAllowed(string $token): bool
+    {
+        return $this->hintWeight > 0.0 && !isset($this->hintBlocked[$token]);
     }
 
     /** @return list<string> every searched column, in FULLTEXT index order */
@@ -998,6 +1043,8 @@ final class Keyword
         // found as a whole word of the title or the tags only.
         $levels = [];
         $params = [];
+        /** @var array<int, true> $hintless tokens the hints field must not hold (M51 blocklist) */
+        $hintless = [];
         foreach ($tokens as $i => $token) {
             $branches = '';
             if ($profile['short'][$i]) {
@@ -1014,11 +1061,21 @@ final class Keyword
                 $branches = 'WHEN normalized_title REGEXP ? THEN 1';
                 $params[] = self::WORD_START . $token;
                 foreach ($this->fields as $n => [$column]) {
+                    if ($column === self::HINTS_COLUMN && !$this->hintAllowed($token)) {
+                        $hintless[$i] = true;
+                        continue;
+                    }
                     $branches .= " WHEN {$column} REGEXP ? THEN " . ($n + 2);
                     $params[] = self::WORD_START . $token;
                 }
             }
             $levels[] = "CASE {$branches} ELSE 0 END AS lv{$i}";
+            // M51: a word the hints may not credit is held only through a field or the description itself
+            // (the engine's match may have come from the hints alone).
+            if (isset($hintless[$i])) {
+                $levels[] = "(normalized_desc REGEXP ?) AS dh{$i}";
+                $params[] = self::WORD_START . $token;
+            }
         }
         $required = $profile['required'];
         $count = count($required);
@@ -1079,9 +1136,12 @@ final class Keyword
         });
         // Whether a row holds token $i: a required token per $flags / $structured / $where; a
         // generic one only when found in a title or structured field (never its description).
-        $held = static function (int $i) use ($profile, $flags, $structured): string {
+        $held = static function (int $i) use ($profile, $flags, $structured, $hintless): string {
             if ($profile['optional'][$i] || ($flags === null && $structured)) {
                 return "(lv{$i} > 0)";
+            }
+            if (isset($hintless[$i])) {
+                return "(lv{$i} > 0 OR dh{$i})";
             }
 
             return $flags !== null ? "fl{$i}" : '1';
@@ -1101,6 +1161,9 @@ final class Keyword
             $filters[] = "{$heldCount} >= {$needed}";
         } elseif ($flags !== null) {
             $filters[] = "{$heldCount} >= 1";
+        } elseif (array_intersect_key($hintless, array_flip($required)) !== []) {
+            // All terms: a row the engine matched only through a blocked hint word is no hit.
+            $filters[] = "{$heldCount} >= {$count}";
         }
         $filter = $filters === [] ? '' : 'WHERE ' . implode(' AND ', $filters);
         $score = "(({$credit} + " . $weight($this->descWeight)
@@ -1364,17 +1427,27 @@ final class Keyword
      * `category_ids` column when the caller resolved the name (the bundle's categories.json), else by
      * the name as one of the " / "-joined names of normalized_category (a bundle from before M50).
      *
+     * With $factor (the Ranker's category priority, M51) the owner's priority orders the products first,
+     * then stock and popularity: the first INTENT_SCAN_CAP products by stock and popularity are read and
+     * sorted by their factor (a stable sort, so equal factors keep the stock / popularity order).
+     *
      * @param list<string> $categories normalized category names not resolved to ids
      * @param list<string> $tags normalized tag names
      * @param ?int $limit
      * @param list<int> $categoryIds category ids (M50)
+     * @param null|callable(list<int>): float $factor a product's category priority factor from its category ids
      * @return list<array{
      *     product_id: int, score: float, match_type: string,
      *     title_match: bool, spec_match: bool, title_all: bool, name_all: bool, facet_all?: bool, coverage: float
      * }>
      */
-    public function intentHits(array $categories, array $tags, ?int $limit = null, array $categoryIds = []): array
-    {
+    public function intentHits(
+        array $categories,
+        array $tags,
+        ?int $limit = null,
+        array $categoryIds = [],
+        ?callable $factor = null
+    ): array {
         $conditions = [];
         $params = [];
         foreach ($categoryIds as $id) {
@@ -1395,15 +1468,32 @@ final class Keyword
         $limit = $limit !== null ? max(1, $limit) : $this->defaultLimit;
         try {
             $stmt = $this->pdo->prepare(
-                "SELECT product_id FROM {$this->table} WHERE " . implode(' OR ', $conditions)
-                . ' ORDER BY (stock > 0) DESC, popularity DESC, product_id ASC LIMIT ' . $limit
+                'SELECT product_id' . ($factor !== null ? ', category_ids' : '') . " FROM {$this->table} WHERE "
+                . implode(' OR ', $conditions) . ' ORDER BY (stock > 0) DESC, popularity DESC, product_id ASC LIMIT '
+                . ($factor !== null ? max($limit, self::INTENT_SCAN_CAP) : $limit)
             );
             $stmt->execute($params);
         } catch (PDOException $e) {
-            if ($e->getCode() === '42S22') { // a table from before M21 has no category / tags
-                return [];
+            if ($e->getCode() === '42S22') {
+                // No category_ids (a table from before M50): unordered by priority. No category / tags at all
+                // (before M21): nothing.
+                return $factor !== null ? $this->intentHits($categories, $tags, $limit, $categoryIds) : [];
             }
             throw $e;
+        }
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $factors = [];
+        if ($factor !== null) {
+            $order = [];
+            foreach ($rows as $position => $row) {
+                $order[] = [$factor(Categories::parseIds((string) $row['category_ids'])), $position, $row];
+            }
+            usort($order, static fn (array $a, array $b): int => [$b[0], $a[1]] <=> [$a[0], $b[1]]);
+            $order = array_slice($order, 0, $limit);
+            $rows = array_column($order, 2);
+            foreach ($order as [$value, , $row]) {
+                $factors[(int) $row['product_id']] = (float) $value;
+            }
         }
 
         return array_map(
@@ -1416,9 +1506,60 @@ final class Keyword
                 'title_all'   => false,
                 'name_all'    => true,
                 'coverage'    => 1.0,
-            ],
-            array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN))
+            ] + (isset($factors[$id]) ? ['category_factor' => $factors[$id]] : []),
+            array_map('intval', array_column($rows, 'product_id'))
         );
+    }
+
+    /**
+     * The enrichment hints (M51) of these products that a query word reaches: a hint phrase one of whose
+     * words starts with a FULLTEXT-sized query word the hints may credit (the keyword tier's own test).
+     * For the debug breakdown only; a table without the column has none.
+     *
+     * @param list<int> $ids
+     * @param list<list<string>> $variants the query's token variants (Keyword::variants())
+     * @return array<int, list<string>> product id => matched hint phrases (ids without one are absent)
+     */
+    public function hintMatches(array $ids, array $variants): array
+    {
+        $words = [];
+        foreach ($variants as $tokens) {
+            foreach ($tokens as $token) {
+                if (mb_strlen($token) >= $this->minTokenSize && $this->hintAllowed($token)) {
+                    $words[$token] = true;
+                }
+            }
+        }
+        if ($ids === [] || $words === [] || !$this->hasHints()) {
+            return [];
+        }
+        try {
+            $stmt = $this->pdo->prepare(
+                "SELECT product_id, normalized_hints FROM {$this->table} WHERE product_id IN ("
+                . implode(',', array_fill(0, count($ids), '?')) . ") AND normalized_hints <> ''"
+            );
+            $stmt->execute(array_values(array_map('intval', $ids)));
+        } catch (PDOException $e) {
+            if ($e->getCode() === '42S22') {
+                return [];
+            }
+            throw $e;
+        }
+        $matches = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            foreach (explode(self::HINT_SEPARATOR, (string) $row['normalized_hints']) as $phrase) {
+                foreach (Tokenizer::split($phrase) as $word) {
+                    foreach (array_keys($words) as $token) {
+                        if (str_starts_with($word, (string) $token)) {
+                            $matches[(int) $row['product_id']][] = trim($phrase);
+                            continue 3;
+                        }
+                    }
+                }
+            }
+        }
+
+        return $matches;
     }
 
     /** Escape LIKE wildcards (defensive; tokenization already strips them). */

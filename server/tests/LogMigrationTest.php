@@ -172,6 +172,26 @@ final class LogMigrationTest extends DatabaseTestCase
         self::assertSame('old row', $this->pdo->query('SELECT raw_q FROM search_logs')->fetchColumn());
     }
 
+    private function intentFilled(string $suffix): string
+    {
+        return (string) file_get_contents(
+            self::repoRoot() . '/db/migrations/2026-12-07_search_logs_intent_filled' . $suffix . '.sql'
+        );
+    }
+
+    public function testTheIntentFilledMigrationRunsTwiceAndItsDownFileRemovesTheColumn(): void
+    {
+        $this->pdo->exec($this->intentFilled(''));
+        $this->pdo->exec($this->intentFilled(''));
+        self::assertContains('intent_filled', $this->columns());
+        self::assertDoesNotMatchRegularExpression('/DROP\s+(COLUMN|INDEX)/i', $this->intentFilled(''));
+
+        $this->pdo->exec($this->intentFilled('.down'));
+        $this->pdo->exec($this->intentFilled('.down'));
+        self::assertSame(self::OLD_COLUMNS, $this->columns());
+        self::assertSame('old row', $this->pdo->query('SELECT raw_q FROM search_logs')->fetchColumn());
+    }
+
     public function testSchemaSqlMatchesTheMigration(): void
     {
         $this->pdo->exec('DROP TABLE search_logs');
@@ -185,6 +205,7 @@ final class LogMigrationTest extends DatabaseTestCase
         $this->pdo->exec($this->up());
         $this->pdo->exec($this->brandUnmatched(''));
         $this->pdo->exec($this->isBurst(''));
+        $this->pdo->exec($this->intentFilled(''));
 
         self::assertEqualsCanonicalizing($fromSchema, $this->columns());
         self::assertEqualsCanonicalizing($schemaIndexes, array_merge($this->indexes(), ['idx_ts_result']));

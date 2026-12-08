@@ -15,7 +15,9 @@ clothes shirt,,off-topic: nothing should come back
 ```
 
 `relevant_ids` are `;`-separated product ids; an empty cell means *nothing should come back* (the off-topic queries
-that must stay at zero results). Lines starting with `#` before the header are comments. Aim at 150-200 queries.
+that must stay at zero results). Lines starting with `#` before the header are comments. Aim at 150-200 queries. Include
+the intent words the owner mapped in the panel (M51): the sample's `کامیونی` row expects the truck simulator games
+first; without its intent entry the query returns nothing.
 
 ### Building it from the logs
 

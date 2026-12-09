@@ -23,6 +23,7 @@ Provide a `.sql` (INSERT statements) or `.csv` with these columns:
 | `feature` | optional; `oc_product.feature` exactly as stored (PHP `serialize()` output), see [Specs](#specs-field) |
 | `tags` | optional; the product's `oc_tag.name` values (via `oc_product_tag`) joined with a space, see [Tags, brand and category](#tags-brand-category) |
 | `category_ids` | optional (M50); the product's category ids, comma separated, in id order. When present, `category` holds the names in the same order joined with ` \| `, so the two pair by position ([Category ids](#category-ids)) |
+| `category_pairs` | optional (M53); one record per category, `id` US `name` US `parent name` (ASCII 0x1F), records joined by RS (0x1E), in id order. When present it is the only source of the ids, names and parents: built by one `GROUP_CONCAT`, so ids and names always pair ([Category ids](#category-ids)) |
 
 Deriving it from **OpenCart 2.0.3.1** is step 1 of the
 [catalog update](DEPLOY.md#every-catalog-update); the export tool and query are
@@ -54,6 +55,17 @@ no other product names it). The panel's category priority page lists this file, 
 per-category match ([SEARCH-BEHAVIOR.md](SEARCH-BEHAVIOR.md#category-priority)). An export without `category_ids`
 builds as before: an empty column and `categories.json` = `[]`. `/reload` accepts a bundle without the file and
 rejects one that does not parse (`invalid_categories`).
+
+**Category pairs (M53).** Two separately aggregated lists (`category` names, `category_ids` ids) only pair while every
+name is non-empty and free of ` | `; on the real catalog 2,434 products did not pair (and a name holding ` | ` next to
+an empty one can pair *wrongly* with the right count). `db_export.py` now also writes `category_pairs`: one
+`GROUP_CONCAT` of `id` US `name` US `parent name` records, so an id and its name are one record. With it, `build.py`
+takes the ids, names and parents from it alone (first record per id), `categories.json` names every category whose
+name is not empty in OpenCart and adds `"parent": "PS5"` (the parent category's name, from `oc_category.parent_id`;
+absent for a top category), and the warning about unpaired names cannot fire. The panel shows `name (parent)` (or
+`name (#id)` without a parent) where two categories share a name, e.g. `لوازم جانبی (PS5)` / `لوازم جانبی (PS4)`. An
+export without the column still builds: `category` and `category_ids` pair by position, an empty name now keeps its
+place. Re-export with this `db_export.py` to get the pairs.
 
 **Query-understanding files (M44).** `token_df.json` is `{"version": 1, "n": <products>, "df": {token: products}}`:
 for every token of the normalized titles and tags that occurs in at least two products, the number of products holding
@@ -394,7 +406,19 @@ SELECT
         JOIN oc_category_description c
           ON c.category_id = pc.category_id AND c.language_id = @fa
         WHERE pc.product_id = p.product_id
-    ), '')                                                    AS category_ids
+    ), '')                                                    AS category_ids,
+    COALESCE((
+        SELECT GROUP_CONCAT(
+                   CONCAT(pc.category_id, CHAR(31), c.name, CHAR(31), COALESCE(pd.name, ''))
+                   ORDER BY pc.category_id SEPARATOR 0x1E)
+        FROM oc_product_to_category pc
+        JOIN oc_category_description c
+          ON c.category_id = pc.category_id AND c.language_id = @fa
+        LEFT JOIN oc_category k ON k.category_id = pc.category_id
+        LEFT JOIN oc_category_description pd
+          ON pd.category_id = k.parent_id AND pd.language_id = @fa
+        WHERE pc.product_id = p.product_id
+    ), '')                                                    AS category_pairs
 FROM oc_product p
 JOIN oc_product_to_store ps ON ps.product_id = p.product_id AND ps.store_id = 0
 LEFT JOIN oc_product_description d

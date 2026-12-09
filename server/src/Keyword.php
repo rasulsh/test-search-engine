@@ -112,7 +112,8 @@ use PDOException;
  * Hints (M51): normalized_hints holds the shopper keywords the offline enrichment gave a product
  * (genre, theme, nicknames: "کامیونی" for a truck simulator), a field of its own after the specs,
  * credited hint_weight (below the tags). A hint word is never a name: a hit through it is in the
- * structured band, never `name_all`. A query word in hint_blocklist (or every word, when
+ * structured band, never `name_all`; since M53 a hit holding every required word in its names or hints is
+ * `facet_all` (solid: the hybrid floor keeps it, SearchController). A query word in hint_blocklist (or every word, when
  * hint_weight is 0) is not credited from the hints and a row that holds it ONLY there is not a
  * hit, so a bad hint word is switched off without a rebuild. A live table without the column
  * (a bundle from before M51) is searched without it.
@@ -1098,10 +1099,12 @@ final class Keyword
         $levelWeights = [1 => $this->titleWeight];
         $tagsLevel = null;
         $specsLevel = null;
+        $hintsLevel = null;
         foreach ($this->fields as $n => [$column, $fieldWeight]) {
             $levelWeights[$n + 2] = $fieldWeight;
             $tagsLevel = $column === self::TAGS_COLUMN ? $n + 2 : $tagsLevel;
             $specsLevel = $column === self::SPECS_COLUMN ? $n + 2 : $specsLevel;
+            $hintsLevel = $column === self::HINTS_COLUMN ? $n + 2 : $hintsLevel;
         }
         $sum = static function (array $indexes, callable $term): string {
             $parts = array_map($term, $indexes);
@@ -1116,13 +1119,25 @@ final class Keyword
         $nameHits = $sum($required, $nameTerm);
         // M28: a name match, or a spec-only term that is a common attribute value
         // (a facet such as a genre): solid like a name match, see facet_all.
+        // M53: a term found in the product's enrichment hints is solid too (the hint level is only
+        // reached by a word the hints may credit): a hint is a curated shopper keyword of that product,
+        // not a mention, and a Persian hint word against an English title gets no help from the cosine.
         $facetHits = $nameHits;
-        if ($specsLevel !== null && $this->facetMinProducts > 0) {
-            $facetHits = $sum($required, function (int $i) use ($tokens, $profile, $tagsLevel, $specsLevel): string {
-                $facet = !$profile['short'][$i] && $this->isFacetTerm($tokens[$i]);
+        $facets = $specsLevel !== null && $this->facetMinProducts > 0;
+        if ($facets || $hintsLevel !== null) {
+            $facetHits = $sum($required, function (int $i) use (
+                $tokens,
+                $profile,
+                $tagsLevel,
+                $specsLevel,
+                $hintsLevel,
+                $facets
+            ): string {
+                $facet = $facets && !$profile['short'][$i] && $this->isFacetTerm($tokens[$i]);
 
                 return "(lv{$i} = 1" . ($tagsLevel === null ? '' : " OR lv{$i} = {$tagsLevel}")
-                    . ($facet ? " OR lv{$i} = {$specsLevel}" : '') . ')';
+                    . ($facet ? " OR lv{$i} = {$specsLevel}" : '')
+                    . ($hintsLevel === null ? '' : " OR lv{$i} = {$hintsLevel}") . ')';
             });
         }
         $all = array_keys($tokens);

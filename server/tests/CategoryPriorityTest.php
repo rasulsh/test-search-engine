@@ -108,4 +108,29 @@ final class CategoryPriorityTest extends TestCase
         self::assertSame([12, 40], Categories::parseIds('12, 40,,x'));
         self::assertTrue(Categories::fromDirectory($this->dir . '/missing')->isEmpty());
     }
+
+    public function testAParentIsKeptAndLabelsTellApartCategoriesSharingAName(): void
+    {
+        $list = [
+            ['id' => 12, 'name' => 'بازی', 'products' => 3, 'parent' => 'PS5'],
+            ['id' => 71, 'name' => 'لوازم جانبی', 'products' => 2, 'parent' => 'PS5'],
+            ['id' => 104, 'name' => 'لوازم جانبی', 'products' => 1, 'parent' => 'PS4'],
+            ['id' => 105, 'name' => 'لوازم جانبی', 'products' => 1],
+            ['id' => 300, 'name' => '', 'products' => 1, 'parent' => 'PS5'],
+        ];
+        self::assertSame($list, Categories::parse((string) json_encode($list)));
+        self::assertNull(Categories::parse('[{"id": 1, "name": "x", "products": 1, "parent": 5}]'));
+        self::assertSame(
+            [['id' => 1, 'name' => 'x', 'products' => 1]],
+            Categories::parse('[{"id": 1, "name": "x", "products": 1, "parent": ""}]'),
+            'an empty parent is no parent'
+        );
+        self::assertSame([
+            12 => 'بازی',
+            71 => 'لوازم جانبی (PS5)',
+            104 => 'لوازم جانبی (PS4)',
+            105 => 'لوازم جانبی (#105)',
+            300 => '',
+        ], Categories::labels($list));
+    }
 }

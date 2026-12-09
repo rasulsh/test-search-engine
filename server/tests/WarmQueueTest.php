@@ -262,4 +262,36 @@ final class WarmQueueTest extends DatabaseTestCase
         fclose($lock);
         self::assertSame('waiting', $queue->describe()['state'], 'the lock is not left behind');
     }
+
+    public function testStaleCountsFromTheLaterOfTheRequestAndTheLastRunEnd(): void
+    {
+        $queue = $this->queue();
+        file_put_contents($this->storage . '/' . WarmQueue::PENDING_FILE, (string) json_encode([
+            'requested_at' => gmdate('c', time() - 600), 'reasons' => ['reload'],
+        ]));
+        self::assertTrue($queue->describe()['stale']);
+
+        $queue->writeStatus(['started_at' => gmdate('c', time() - 900), 'finished_at' => gmdate('c', time() - 30)]);
+        self::assertFalse($queue->describe()['stale'], 'the run ended 30 s ago: the next minute picks it up');
+
+        $queue->writeStatus(['started_at' => gmdate('c', time() - 900), 'finished_at' => gmdate('c', time() - 400)]);
+        self::assertTrue($queue->describe()['stale']);
+
+        $lock = fopen($this->storage . '/' . WarmQueue::LOCK_FILE, 'c');
+        flock($lock, LOCK_EX | LOCK_NB);
+        self::assertFalse($queue->describe()['stale'], 'a run in progress is not a missing cron job');
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+
+    public function testTheCronLineNamesTheRealScriptAndAPhpPlaceholder(): void
+    {
+        $base = dirname(__DIR__);
+        self::assertSame(
+            '* * * * * /path/to/php ' . realpath($base . '/tools/warm-cache.php')
+            . ' --if-pending --quiet >/dev/null 2>&1',
+            WarmQueue::cronLine($base . '/')
+        );
+        self::assertStringContainsString(' /srv/x/tools/warm-cache.php ', WarmQueue::cronLine('/srv/x'), 'unresolved: as given');
+    }
 }

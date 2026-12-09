@@ -87,3 +87,43 @@ def test_bundle_from_old_export_has_empty_categories_json(tmp_path: Path) -> Non
 def test_passage_uses_the_display_names() -> None:
     passage = build.compose_passage(_product(1, "بازی | کنسول", "1,2"), 100)
     assert "بازی / کنسول" in passage and "|" not in passage
+
+
+def _pairs(*records: tuple[int, str, str]) -> str:
+    return build.PAIR_RECORD_SEPARATOR.join(
+        build.PAIR_FIELD_SEPARATOR.join((str(cid), name, parent)) for cid, name, parent in records
+    )
+
+
+def test_category_pairs_name_every_id_with_its_parent(capsys: Any) -> None:
+    """M53: two categories named alike (71 / 104), a name holding " | " and the `category` /
+    `category_ids` columns out of step (the production warning): the pairs column wins and pairs."""
+    products = [
+        _product(1, "لوازم جانبی", "71,104", category_pairs=_pairs(
+            (71, "لوازم جانبی", "PS5"), (104, "لوازم جانبی", "PS4"))),
+        _product(2, "A | B", "200", category_pairs=_pairs((200, "A | B", ""), (200, "dup", ""))),
+        _product(3, "&amp;x", "7", category_pairs=_pairs((7, "&amp;x", "<b>p</b>"))),
+    ]
+    assert build.build_categories([build._clean_row(p) for p in products]) == [
+        {"id": 7, "name": "&x", "products": 1, "parent": "p"},
+        {"id": 71, "name": "لوازم جانبی", "products": 1, "parent": "PS5"},
+        {"id": 104, "name": "لوازم جانبی", "products": 1, "parent": "PS4"},
+        {"id": 200, "name": "A | B", "products": 1},
+    ]
+    assert capsys.readouterr().err == ""
+    row = build.to_server_row(build._clean_row(products[0]))
+    assert row["category_ids"] == "71,104"
+    assert row["category"] == "لوازم جانبی / لوازم جانبی"
+
+
+def test_old_export_with_an_empty_name_still_pairs_by_position(capsys: Any) -> None:
+    products = [_product(1, "بازی |  | کنسول", "1,2,3")]
+    assert build.category_pairs(products[0]) == [(1, "بازی"), (2, ""), (3, "کنسول")]
+    assert build.category_names(products[0]) == ["بازی", "کنسول"]
+    assert build.build_categories(products) == [
+        {"id": 1, "name": "بازی", "products": 1},
+        {"id": 2, "name": "", "products": 1},
+        {"id": 3, "name": "کنسول", "products": 1},
+    ]
+    err = capsys.readouterr().err
+    assert "do not pair" not in err and "1 categories have no name" in err

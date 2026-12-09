@@ -339,8 +339,8 @@ try {
                 'vps' => $probe->vps(),
                 'redis' => $probe->redis(),
                 'doctor' => ConfigDoctor::check($layers['merged'], null, $layers['panel']),
-                'warm' => WarmQueue::fromConfig($config)->describe() + ['cron' => '* * * * * php ' . dirname(__DIR__)
-                    . '/tools/warm-cache.php --if-pending --quiet >/dev/null 2>&1'],
+                'warm' => WarmQueue::fromConfig($config)->describe()
+                    + ['cron' => WarmQueue::cronLine($appBase ?? dirname(__DIR__))],
                 'recent' => $audit->latest(AdminOps::ACTIONS, 8),
                 'done' => (int) ($_GET['done'] ?? 0),
                 'csrf' => $csrf,

@@ -175,7 +175,7 @@ final class AdminOpsViews
      * The cache warm-up card: the state, the last run, a warning when the cron job does not consume the flag,
      * and the "warm now" button.
      *
-     * @param array<string, mixed> $w {@see WarmQueue::describe()} plus `cron` (the exact cron line)
+     * @param array<string, mixed> $w {@see WarmQueue::describe()} plus `cron` ({@see WarmQueue::cronLine()})
      */
     public static function warmCard(array $w, bool $redisOk, string $csrf): string
     {
@@ -191,7 +191,9 @@ final class AdminOpsViews
                 ))) . '</dd>';
         }
         $body .= '</dl>';
-        if ($w['pending'] !== null && $w['state'] !== 'running' && $w['age'] > WarmQueue::STALE_SECONDS) {
+        if ($w['pending'] !== null && $w['state'] === 'running') {
+            $body .= '<p class="note">' . self::e($t['queued_behind_run']) . '</p>';
+        } elseif ($w['stale'] ?? false) {
             $body .= '<p class="msg warn" role="alert">' . self::e($t['cron_warning'])
                 . '</p><p><bdi class="ltr"><code>' . self::e($w['cron']) . '</code></bdi></p>';
         }

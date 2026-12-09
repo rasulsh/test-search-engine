@@ -62,13 +62,18 @@ _kw_spec.loader.exec_module(_keyword)
 INPUT_COLUMNS = (
     "id", "title_fa", "title_en", "desc", "brand", "category",
     "model", "sku", "price", "stock", "url", "image", "popularity",
-    "attributes", "feature", "tags", "category_ids",
+    "attributes", "feature", "tags", "category_ids", "category_pairs",
 )
 
 # M50: db_export.py joins a product's category names with this, in the order of its
 # `category_ids` (pipeline/db_export.py CATEGORY_SEPARATOR). The bundle stores the names joined
 # with CATEGORY_DISPLAY_SEPARATOR, as before M50.
 CATEGORY_SEPARATOR = " | "
+# M53: `category_pairs` (db_export.py): "id US name US parent-name" records joined by RS. When the
+# export has it, it is the only source of the category ids, names and parents; an export without it
+# (before M53) pairs `category_ids` with `category` by position.
+PAIR_FIELD_SEPARATOR = "\x1f"
+PAIR_RECORD_SEPARATOR = "\x1e"
 CATEGORY_DISPLAY_SEPARATOR = " / "
 CATEGORIES_FILE = "categories.json"
 # M52: per-category mean vectors for the VPS's category intent, written next to vectors.bin.
@@ -388,22 +393,52 @@ def collapsed_identity(title: str, brand: str, tags: str) -> str:
     return " ".join(p for p in parts if p)[:COLLAPSED_MAX_CHARS]
 
 
+def category_records(product: dict[str, Any]) -> list[tuple[int, str, str]] | None:
+    """(id, name, parent name) per category from the M53 `category_pairs` column, first record per
+    id kept, names cleaned like the other text columns; None for an export without the column (or a
+    product without categories). The separators are split before cleaning: clean_text folds them
+    as whitespace."""
+    raw = str(product.get("category_pairs") or "")
+    records: dict[int, tuple[int, str, str]] = {}
+    for record in raw.split(PAIR_RECORD_SEPARATOR):
+        fields = record.split(PAIR_FIELD_SEPARATOR)
+        if len(fields) < 2 or not fields[0].strip().isdigit():
+            continue
+        cid = int(fields[0].strip())
+        parent = fields[2] if len(fields) > 2 else ""
+        records.setdefault(cid, (cid, clean_text(fields[1]) or "", clean_text(parent) or ""))
+    return list(records.values()) or None
+
+
 def category_ids(product: dict[str, Any]) -> list[int]:
-    """The product's category ids (M50 export column `category_ids`, comma separated); [] for an
-    export without the column."""
+    """The product's category ids (M53 `category_pairs`, else the M50 export column `category_ids`,
+    comma separated); [] for an export without either."""
+    records = category_records(product)
+    if records is not None:
+        return [cid for cid, _, _ in records]
     return [int(part) for part in str(product.get("category_ids") or "").split(",")
             if part.strip().isdigit()]
 
 
+def _positional_names(product: dict[str, Any]) -> list[str]:
+    """`category` split on CATEGORY_SEPARATOR, empty names kept in place (an export before M53)."""
+    raw = str(product.get("category") or "").strip()
+    return [name.strip() for name in raw.split(CATEGORY_SEPARATOR)] if raw else []
+
+
 def category_names(product: dict[str, Any]) -> list[str]:
-    """The product's category names. With `category_ids` the export joined them with
-    CATEGORY_SEPARATOR in id order; without (an export from before M50) the field is one text."""
+    """The product's (non-empty) category names. From `category_pairs` when the export has it; with
+    `category_ids` the export joined them with CATEGORY_SEPARATOR in id order; without (an export
+    from before M50) the field is one text."""
+    records = category_records(product)
+    if records is not None:
+        return [name for _, name, _ in records if name]
     raw = str(product.get("category") or "").strip()
     if not raw:
         return []
     if not category_ids(product):
         return [raw]
-    return [name.strip() for name in raw.split(CATEGORY_SEPARATOR) if name.strip()]
+    return [name for name in _positional_names(product) if name]
 
 
 def category_text(product: dict[str, Any]) -> str:
@@ -412,35 +447,49 @@ def category_text(product: dict[str, Any]) -> str:
 
 
 def category_pairs(product: dict[str, Any]) -> list[tuple[int, str]] | None:
-    """(id, name) pairs by position; None when the names do not pair with the ids (a name holding
-    the separator) or the export has no ids."""
-    ids, names = category_ids(product), category_names(product)
+    """(id, name) pairs. From `category_pairs` they always pair; from an older export by position,
+    None when the counts differ (a name holding the separator) or the export has no ids."""
+    records = category_records(product)
+    if records is not None:
+        return [(cid, name) for cid, name, _ in records]
+    ids, names = category_ids(product), _positional_names(product)
     if not ids or len(ids) != len(names):
         return None
     return list(zip(ids, names, strict=True))
 
 
 def build_categories(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """categories.json (M50): every category id of the export with its name and product count,
-    sorted by id. A name comes from a product whose names pair with its ids; an id never paired
-    keeps an empty name (reported on stderr). An export without `category_ids` gives []."""
+    """categories.json (M50): every category id of the export with its name, product count and
+    (M53, `category_pairs` only) its parent's name, sorted by id. A name comes from a product whose
+    names pair with its ids; an id never paired keeps an empty name (reported on stderr). An export
+    without category ids gives []."""
     counts: dict[int, int] = {}
     names: dict[int, str] = {}
+    parents: dict[int, str] = {}
     unpaired = 0
     for product in products:
         for cid in dict.fromkeys(category_ids(product)):
             counts[cid] = counts.get(cid, 0) + 1
+        for cid, _, parent in category_records(product) or []:
+            if parent:
+                parents.setdefault(cid, parent)
         pairs = category_pairs(product)
         if pairs is None:
             unpaired += bool(category_ids(product))
             continue
         for cid, name in pairs:
-            names.setdefault(cid, name)
+            if name:
+                names.setdefault(cid, name)
     if unpaired:
         print(f"Warning: {unpaired} products have category names that do not pair with their "
               "category_ids (a name holding the separator?); their names are not used in "
-              f"{CATEGORIES_FILE}.", file=_sys.stderr)
-    return [{"id": cid, "name": names.get(cid, ""), "products": counts[cid]}
+              f"{CATEGORIES_FILE}. Re-export with this db_export.py (category_pairs).",
+              file=_sys.stderr)
+    unnamed = sum(1 for cid in counts if cid not in names)
+    if unnamed:
+        print(f"Warning: {unnamed} categories have no name in {CATEGORIES_FILE}.", file=_sys.stderr)
+    return [{"id": cid, "name": names.get(cid, ""), "products": counts[cid],
+             **({"parent": parents[cid]} if cid in parents else {})}
             for cid in sorted(counts)]
 
 

@@ -897,10 +897,11 @@ final class SearchController
             // SKU scores are on their own huge scale and pinned anyway.
             if (!isset($skuSet[$row['product_id']])) {
                 $keywordScores[$row['product_id']] = $row['score'];
-                // Every query term in the title or tags (the product's names), or
-                // in a COMMON spec value (a facet / genre, M28), is solid: kept
-                // whatever the VPS says. Terms found only in rare specs /
-                // description / brand / category are weak.
+                // Every query term in the title or tags (the product's names), in
+                // a COMMON spec value (a facet / genre, M28) or in the product's
+                // enrichment hints (M53) is solid: kept whatever the VPS says.
+                // Terms found only in rare specs / description / brand / category
+                // are weak.
                 if ($row['name_all'] || ($row['facet_all'] ?? false)) {
                     $solid[] = $row['product_id'];
                 }
@@ -1308,6 +1309,8 @@ final class SearchController
                     'title_match' => $hit['title_match'],
                     'field_match' => $hit['spec_match'],
                     'name_all'    => $hit['name_all'],
+                    // Kept by the hybrid floor whatever the cosine (a name, facet or hint hit, M53).
+                    'solid'       => $hit['name_all'] || ($hit['facet_all'] ?? false),
                     'coverage'    => round($hit['coverage'], 4),
                 ],
                 // Exact-SKU hits are pinned above the blend and carry no blend detail.

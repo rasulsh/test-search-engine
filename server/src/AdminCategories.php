@@ -193,6 +193,7 @@ final class AdminCategories
         $form = $result['form'] ?? [];
         $errors = $result['errors'] ?? [];
         $rows = '';
+        $labels = Categories::labels($d['categories']);
         foreach ($d['categories'] as $category) {
             $id = $category['id'];
             $stored = $factors[$id] ?? 1.0;
@@ -200,7 +201,7 @@ final class AdminCategories
             $bad = isset($errors[$id]);
             $rows .= '<tr data-changed="' . (abs($stored - 1.0) > 1e-9 ? '1' : '0') . '"><td class="c">'
                 . AdminViews::num($id) . '</td><td dir="auto">'
-                . $e($category['name'] !== '' ? $category['name'] : $t['unnamed']) . '</td><td class="c">'
+                . $e($labels[$id] !== '' ? $labels[$id] : $t['unnamed']) . '</td><td class="c">'
                 . AdminViews::num($category['products']) . '</td><td class="c"><input type="number" dir="ltr"'
                 . ' name="f[' . $id . ']" value="' . $e($value) . '" min="' . CategoryPriority::MIN . '" max="'
                 . CategoryPriority::MAX . '" step="' . CategoryPriority::STEP . '" aria-label="' . $e($t['factor'])

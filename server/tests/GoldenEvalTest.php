@@ -138,7 +138,7 @@ final class GoldenEvalTest extends TestCase
         $sample = dirname(__DIR__, 2) . '/tools/eval/golden.sample.csv';
         $cases = GoldenEval::parseCsv((string) file_get_contents($sample));
 
-        self::assertCount(5, $cases);
+        self::assertCount(6, $cases);
         self::assertSame([990001, 990002], $cases[0]['relevant']);
         self::assertSame([], $cases[3]['relevant']);
     }

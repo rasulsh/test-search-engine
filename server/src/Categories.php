@@ -11,7 +11,8 @@ namespace App;
  * Ranker's category match is per category, not per joined text) and turns intent category names into
  * ids (Keyword::intentHits). A missing or unreadable file is an empty list: the features that need it
  * fall back to the joined names (a bundle from before M50). /reload rejects a present file that does
- * not parse.
+ * not parse. Since M53 an entry may carry `parent` (the parent category's name, from db_export.py's
+ * `category_pairs`): the panel shows it beside a name two categories share ({@see labels()}).
  */
 final class Categories
 {
@@ -20,14 +21,14 @@ final class Categories
     /** @var array<string, self> keyed by the file's identity */
     private static array $cache = [];
 
-    /** @var array<int, array{id: int, name: string, products: int}> */
+    /** @var array<int, array{id: int, name: string, products: int, parent?: string}> */
     private array $byId = [];
     /** @var array<int, string> id => normalized name (named categories only) */
     private array $normalized = [];
     /** @var array<string, list<int>> normalized name => ids */
     private array $idsByName = [];
 
-    /** @param list<array{id: int, name: string, products: int}> $categories */
+    /** @param list<array{id: int, name: string, products: int, parent?: string}> $categories */
     public function __construct(array $categories)
     {
         foreach ($categories as $category) {
@@ -58,9 +59,10 @@ final class Categories
     }
 
     /**
-     * A JSON list of {id: positive int, name: string, products: int >= 0}, ids unique; null otherwise.
+     * A JSON list of {id: positive int, name: string, products: int >= 0, parent?: string}, ids unique;
+     * null otherwise.
      *
-     * @return list<array{id: int, name: string, products: int}>|null
+     * @return list<array{id: int, name: string, products: int, parent?: string}>|null
      */
     public static function parse(string $json): ?array
     {
@@ -75,11 +77,16 @@ final class Categories
                 !is_array($entry) || !is_int($entry['id'] ?? null) || $entry['id'] < 1
                 || !is_string($entry['name'] ?? null) || !is_int($entry['products'] ?? null)
                 || $entry['products'] < 0 || isset($seen[$entry['id']])
+                || (isset($entry['parent']) && !is_string($entry['parent']))
             ) {
                 return null;
             }
             $seen[$entry['id']] = true;
-            $list[] = ['id' => $entry['id'], 'name' => $entry['name'], 'products' => $entry['products']];
+            $item = ['id' => $entry['id'], 'name' => $entry['name'], 'products' => $entry['products']];
+            if (($entry['parent'] ?? '') !== '') {
+                $item['parent'] = $entry['parent'];
+            }
+            $list[] = $item;
         }
 
         return $list;
@@ -90,10 +97,33 @@ final class Categories
         return $this->byId === [];
     }
 
-    /** @return list<array{id: int, name: string, products: int}> sorted by id */
+    /** @return list<array{id: int, name: string, products: int, parent?: string}> sorted by id */
     public function all(): array
     {
         return array_values($this->byId);
+    }
+
+    /**
+     * What the panel shows for each category (M53): its name, and when another category carries the
+     * same name, the parent's name in parentheses ("لوازم جانبی (PS5)") or, without a parent, its id
+     * ("لوازم جانبی (#104)"); '' for an unnamed category.
+     *
+     * @param list<array{id: int, name: string, products?: int, parent?: string}> $categories
+     * @return array<int, string> id => label
+     */
+    public static function labels(array $categories): array
+    {
+        $named = array_filter(array_column($categories, 'name'), static fn (string $n): bool => $n !== '');
+        $uses = array_count_values($named);
+        $labels = [];
+        foreach ($categories as $category) {
+            $name = $category['name'];
+            $parent = (string) ($category['parent'] ?? '');
+            $labels[$category['id']] = $name === '' || ($uses[$name] ?? 0) < 2 ? $name
+                : $name . ' (' . ($parent !== '' ? $parent : '#' . $category['id']) . ')';
+        }
+
+        return $labels;
     }
 
     public function has(int $id): bool

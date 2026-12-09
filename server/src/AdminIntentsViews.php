@@ -94,7 +94,7 @@ final class AdminIntentsViews
      */
     private static function categoryNames(array $categories, array $ids): string
     {
-        $names = array_column($categories, 'name', 'id');
+        $names = Categories::labels($categories);
         $sep = AdminStrings::fa()['ui']['list_sep'];
 
         return implode($sep, array_map(
@@ -122,12 +122,14 @@ final class AdminIntentsViews
         $errors = $failedSave ? $result['errors'] : [];
         $selected = array_flip($form['cat']);
         $rows = '';
+        $labels = Categories::labels($d['categories']);
         foreach ($d['categories'] as $category) {
             $on = isset($selected[(string) $category['id']]);
+            $label = $labels[$category['id']];
             $rows .= '<tr data-changed="' . ($on ? '1' : '0') . '"><td class="c"><input type="checkbox" name="cat[]"'
                 . ' value="' . $category['id'] . '"' . ($on ? ' checked' : '') . ' aria-label="'
-                . self::e($category['name']) . '"></td><td class="c">' . AdminViews::num($category['id']) . '</td>'
-                . '<td dir="auto">' . self::e($category['name'] !== '' ? $category['name'] : $t['unnamed']) . '</td>'
+                . self::e($label) . '"></td><td class="c">' . AdminViews::num($category['id']) . '</td>'
+                . '<td dir="auto">' . self::e($label !== '' ? $label : $t['unnamed']) . '</td>'
                 . '<td class="c">' . AdminViews::num($category['products']) . '</td></tr>';
         }
         $catTable = $rows === '' ? '' : '<div class="controls"><input type="search" data-filter="intent-cats"'

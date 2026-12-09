@@ -30,7 +30,14 @@ def test_query_shape_for_this_shop() -> None:
     assert "LEFT(" not in sql
     assert "GROUP_CONCAT(c.name ORDER BY pc.category_id SEPARATOR ' | ')" in sql
     assert "GROUP_CONCAT(DISTINCT pc.category_id ORDER BY pc.category_id SEPARATOR ',')" in sql
-    assert sql.count("JOIN oc_category_description c") == 2
+    assert sql.count("JOIN oc_category_description c") == 3
+    # M53: one GROUP_CONCAT builds each (id, name, parent) record, so ids and names always pair.
+    assert ("CONCAT(pc.category_id, CHAR(31), c.name, CHAR(31), COALESCE(pd.name, ''))" in sql)
+    assert "ORDER BY pc.category_id SEPARATOR 0x1E)" in sql
+    assert "LEFT JOIN oc_category k ON k.category_id = pc.category_id" in sql
+    assert "pd.category_id = k.parent_id" in sql
+    assert db_export.PAIR_FIELD_SEPARATOR == build.PAIR_FIELD_SEPARATOR == chr(31)
+    assert db_export.PAIR_RECORD_SEPARATOR == build.PAIR_RECORD_SEPARATOR == chr(30)
     assert db_export.CATEGORY_SEPARATOR == build.CATEGORY_SEPARATOR
     assert "COALESCE(p.feature, '') " in sql  # raw, untouched
     # Aliases follow build.py's column order.
@@ -79,9 +86,15 @@ def _rows() -> list[tuple[Any, ...]]:
     return [
         (1, "گوشی سامسونگ", "Samsung Galaxy", desc, "سامسونگ", "موبایل", "A1", "SKU1",
          "100.0000", 5, "index.php?route=product/product&product_id=1", "a.jpg", 7,
-         "رنگ: مشکی | حافظه: 128", feature, "tag1 tag2", ""),
+         "رنگ: مشکی | حافظه: 128", feature, "tag1 tag2", "", ""),
         (2, "x", None, "", "", "بازی | بازی / کنسول", "M", "", "1", 0, "u", "", 0, "", "", "",
-         "12,40"),
+         "12,40", ""),
+        # M53: two categories named alike (ids 71 / 104, parents PS5 / PS4), a name holding the old
+        # separator and an empty name: the old columns cannot pair, category_pairs always does.
+        (3, "y", None, "", "", "لوازم جانبی | لوازم جانبی | A | B |  ", "M", "", "1", 0, "u", "", 0,
+         "", "", "", "71,104,200,300",
+         "71\x1fلوازم جانبی\x1fPS5\x1e104\x1fلوازم جانبی\x1fPS4\x1e200\x1fA | B\x1f"
+         "\x1e300\x1f\x1fPS5"),
     ]
 
 
@@ -93,7 +106,7 @@ def test_export_streams_with_session_setup_and_round_trips(
     out = tmp_path / "export.csv"
     settings = {"prefix": "oc_", "language_id": 2}
 
-    assert db_export.export(settings, out) == 2
+    assert db_export.export(settings, out) == 3
     assert connection.closed
     assert connection.log[0] == "SET SESSION max_statement_time = 0"
     assert connection.log[1] == "SET SESSION group_concat_max_len = 1000000"
@@ -103,16 +116,24 @@ def test_export_streams_with_session_setup_and_round_trips(
     raw = out.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf") and raw.count(b"\r\n") >= 3
     products = build.read_products(out)
-    assert [p["id"] for p in products] == ["1", "2"]
+    assert [p["id"] for p in products] == ["1", "2", "3"]
     assert products[0]["feature"] == _rows()[0][14]
     assert products[0]["tags"] == "tag1 tag2" and products[1]["title_en"] == ""
     # M50: the ids pair with the names by position, even a name holding " / ".
     assert build.category_pairs(products[1]) == [(12, "بازی"), (40, "بازی / کنسول")]
     assert build.category_pairs(products[0]) is None
+    # M53: the records survive the CSV round trip and pair by construction.
+    assert build.category_records(products[2]) == [
+        (71, "لوازم جانبی", "PS5"), (104, "لوازم جانبی", "PS4"),
+        (200, "A | B", ""), (300, "", "PS5"),
+    ]
+    assert build.category_ids(products[2]) == [71, 104, 200, 300]
+    assert build.category_names(products[2]) == ["لوازم جانبی", "لوازم جانبی", "A | B"]
 
 
 def test_write_csv_prints_progress(capsys: pytest.CaptureFixture[str]) -> None:
-    rows = ((i,) + ("",) * 16 for i in range(db_export.PROGRESS_EVERY + 1))
+    width = len(db_export.COLUMNS) - 1
+    rows = ((i,) + ("",) * width for i in range(db_export.PROGRESS_EVERY + 1))
     assert db_export.write_csv(rows, io.StringIO()) == db_export.PROGRESS_EVERY + 1
     assert f"{db_export.PROGRESS_EVERY} rows" in capsys.readouterr().out
 

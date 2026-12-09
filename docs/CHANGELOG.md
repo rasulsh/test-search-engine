@@ -10,6 +10,16 @@ holds overrides). A **renamed** key keeps working for two releases (its value is
 config doctor / status page warn with the new name. A **removed** key is ignored; the doctor says why and that the
 line can be deleted. `php server/tools/config-check.php` lists all of it.
 
+## M53 — Production fixes: hint-only hits, warm-up cron line, category pairs
+
+- **Config changes**: none. Nothing added, removed, renamed or re-defaulted.
+- **Behaviour**: a keyword hit holding every required word in its title, tags or enrichment hints is solid
+  (`facet_all`): the hybrid floor no longer drops hint-only hits; debug / tester rows carry `keyword_hit.solid`. The
+  operations page's cron line uses the real `tools/warm-cache.php` under the app base and `/path/to/php`, and a request
+  made while a run is in progress shows "waiting for the current run" instead of the cron warning. `db_export.py` adds
+  the `category_pairs` export column; `categories.json` entries may carry `parent`.
+- **After deploying**: see [DEPLOY.md](DEPLOY.md#upgrading-to-m53).
+
 ## M52 — Category intent from the query embedding, VPS latency
 
 - **Config changes**: **added** `search.category_intent_enabled` = `false`, `search.category_intent_min_score` = `0.5` and

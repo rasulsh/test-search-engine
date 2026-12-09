@@ -381,7 +381,29 @@ final class AdminOpsPanelTest extends TestCase
         $page = $this->follow('?p=ops');
 
         self::assertStringContainsString('کرون‌جاب هر دقیقه اجرا نمی‌شود', self::card($page['body']));
-        self::assertMatchesRegularExpression('#<code>\* \* \* \* \* php [^<]+/tools/warm-cache\.php --if-pending --quiet &gt;/dev/null 2&gt;&amp;1</code>#', $page['body']);
+        // M53: the real location of the script under the app base, and a PHP placeholder.
+        $script = (string) realpath(dirname(__DIR__) . '/tools/warm-cache.php');
+        self::assertStringContainsString('<code>* * * * * /path/to/php ' . htmlspecialchars($script)
+            . ' --if-pending --quiet &gt;/dev/null 2&gt;&amp;1</code>', $page['body']);
+    }
+
+    public function testARequestMadeDuringARunWaitsForItWithoutTheCronWarning(): void
+    {
+        file_put_contents(self::$root . '/storage/warm-cache.pending', json_encode(['requested_at' => gmdate('c', time() - 600), 'reasons' => ['reload']]));
+        $lock = fopen(self::$root . '/storage/warm-cache.lock', 'c');
+        self::assertTrue(flock($lock, LOCK_EX | LOCK_NB));
+        $card = self::card($this->follow('?p=ops')['body']);
+        flock($lock, LOCK_UN);
+        fclose($lock);
+
+        self::assertStringContainsString('درخواست تازه منتظر پایان همین اجراست', $card);
+        self::assertStringNotContainsString('کرون‌جاب هر دقیقه اجرا نمی‌شود', $card);
+
+        // A run that ended a minute ago: the old request is not yet a sign of a missing cron job.
+        $this->queue()->writeStatus(['started_at' => gmdate('c', time() - 700), 'finished_at' => gmdate('c', time() - 60)]);
+        $after = self::card($this->follow('?p=ops')['body']);
+        self::assertStringNotContainsString('کرون‌جاب هر دقیقه اجرا نمی‌شود', $after);
+        self::assertStringNotContainsString('درخواست تازه منتظر پایان همین اجراست', $after);
     }
 
     public function testTheCardShowsRunningAndTheLastResultWithoutSecrets(): void

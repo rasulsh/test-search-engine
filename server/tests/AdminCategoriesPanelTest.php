@@ -51,6 +51,9 @@ final class AdminCategoriesPanelTest extends TestCase
         file_put_contents(self::$root . '/data/' . Categories::FILE, json_encode([
             ['id' => 7, 'name' => 'بازی', 'products' => 3120],
             ['id' => 12, 'name' => 'گیفت کارت', 'products' => 410],
+            // M53: two categories share a name; the panel tells them apart by the parent (or the id).
+            ['id' => 71, 'name' => 'لوازم جانبی', 'products' => 20, 'parent' => 'PS5'],
+            ['id' => 104, 'name' => 'لوازم جانبی', 'products' => 9],
         ], JSON_UNESCAPED_UNICODE));
         self::$server = new AdminServer([
             'db' => ['dsn' => $dsn, 'user' => $user, 'password' => $password],
@@ -140,6 +143,8 @@ final class AdminCategoriesPanelTest extends TestCase
         self::assertStringContainsString('گیفت کارت', $html);
         self::assertStringContainsString('name="f[7]" value="1.00"', $html);
         self::assertStringContainsString('data-filter="cat-table"', $html);
+        self::assertStringContainsString('لوازم جانبی (PS5)', $html);
+        self::assertStringContainsString('لوازم جانبی (#104)', $html);
     }
 
     public function testASaveStoresOnlyNonNeutralFactorsAndWritesOneAuditRow(): void

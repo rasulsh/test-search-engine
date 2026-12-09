@@ -547,6 +547,15 @@ wait for review before starting the next.
   `vps_calls.vps_query_cache` (`db/migrations/2026-12-08_vps_calls_query_cache.sql`, fail-soft) and the VPS page's
   embed-vs-total card. Contracts unchanged (no normalization rule or model change; the centroids sit beside the vectors).
 
+- **M53 — Production fixes after the M50–M52 rollout:** a keyword hit holding every required word in its title, tags or
+  enrichment hints is solid (`facet_all`), so the hybrid floor keeps hint-only hits (`keyword_hit.solid` in debug / tester);
+  `WarmQueue::cronLine()` builds the ops page's cron line from the real `tools/warm-cache.php` under the app base with a
+  `/path/to/php` placeholder, and a flag queued behind a running warm-up shows "waiting for the current run" (staleness
+  counts from the later of the request and the last run's end); `db_export.py` exports `category_pairs` (one
+  `GROUP_CONCAT` of id US name US parent name), `build.py` prefers it so ids and names always pair, `categories.json`
+  gains an optional `parent`, and `Categories::labels()` shows `name (parent)` / `name (#id)` where names repeat. No
+  config, contract or normalization change.
+
 **Definition of Done (per PR):** code + tests pass in CI; docs updated;
 KISS respected (no unused abstraction); PR description complete; no secrets or
 data files committed. **A PR that touches config** (adds, removes, renames or re-defaults a

@@ -24,6 +24,8 @@ final class WarmQueue
     /** A run that cannot start (Redis down, lock held) this long after the request gives the flag up. */
     public const GIVE_UP_SECONDS = 1800;
     public const MAX_REASONS = 5;
+    /** Shown in the cron line instead of a PHP binary: the web server's PHP is not the account's CLI PHP. */
+    public const PHP_PLACEHOLDER = '/path/to/php';
 
     public function __construct(private readonly string $dir)
     {
@@ -152,21 +154,44 @@ final class WarmQueue
     }
 
     /**
-     * What the operations card shows.
+     * The cron line to add in cPanel (M53): the real location of tools/warm-cache.php under the app base
+     * (`SEARCH_APP_BASE` or the parent of public/), never a path guessed from the web root, and a PHP
+     * placeholder the owner replaces with the account's CLI PHP 8.1+.
+     */
+    public static function cronLine(string $appBase): string
+    {
+        $script = rtrim($appBase, '/') . '/tools/warm-cache.php';
+        $real = realpath($script);
+
+        return '* * * * * ' . self::PHP_PLACEHOLDER . ' ' . ($real === false ? $script : $real)
+            . ' --if-pending --quiet >/dev/null 2>&1';
+    }
+
+    /**
+     * What the operations card shows. `stale` (the cron job is not running) only when no run holds the lock
+     * and the flag has waited STALE_SECONDS since it was made or since the last run ended, whichever is
+     * later: a request made during a long run waits for that run, not for a missing cron job (M53).
      *
-     * @return array{state: string, pending: ?array, age: int, last: ?array<string, mixed>}
+     * @return array{state: string, pending: ?array, age: int, stale: bool, last: ?array<string, mixed>}
      *     state: running | waiting | idle
      */
     public function describe(): array
     {
         $pending = $this->pending();
         $running = $this->isRunning();
+        $last = $this->status();
+        $since = $pending === null ? 0 : (int) strtotime($pending['requested_at']);
+        $ended = (string) ($last['finished_at'] ?? '');
+        if ($ended !== '' && strtotime($ended) !== false) {
+            $since = max($since, (int) strtotime($ended));
+        }
 
         return [
             'state' => $running ? 'running' : ($pending !== null ? 'waiting' : 'idle'),
             'pending' => $pending,
             'age' => $this->age($pending),
-            'last' => $this->status(),
+            'stale' => $pending !== null && !$running && time() - $since > self::STALE_SECONDS,
+            'last' => $last,
         ];
     }
 

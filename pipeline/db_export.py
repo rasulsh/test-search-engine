@@ -50,12 +50,17 @@ from typing import Any, Iterable, Iterator, List, Mapping, Optional, Tuple, Unio
 COLUMNS = (
     "id", "title_fa", "title_en", "desc", "brand", "category",
     "model", "sku", "price", "stock", "url", "image", "popularity",
-    "attributes", "feature", "tags", "category_ids",
+    "attributes", "feature", "tags", "category_ids", "category_pairs",
 )
 
 # M50: category names are joined with this (a " / " can be part of a real name) and paired by
 # position with `category_ids`; build.py splits on it. Both lists use the same join and order.
 CATEGORY_SEPARATOR = " | "
+# M53: `category_pairs` holds one record per category, "id US name US parent-name", records joined
+# by RS (ASCII unit / record separators: no category name holds them). One GROUP_CONCAT builds both
+# the id and the name of a record, so they pair whatever the names hold (repeats, " | ", empties).
+PAIR_FIELD_SEPARATOR = "\x1f"
+PAIR_RECORD_SEPARATOR = "\x1e"
 
 # MariaDB enforces max_statement_time; MySQL's max_execution_time errors there.
 SESSION_SETUP = (
@@ -129,7 +134,19 @@ SELECT
         JOIN {px}category_description c
           ON c.category_id = pc.category_id AND c.language_id = {lang}
         WHERE pc.product_id = p.product_id
-    ), '')                                                    AS category_ids
+    ), '')                                                    AS category_ids,
+    COALESCE((
+        SELECT GROUP_CONCAT(
+                   CONCAT(pc.category_id, CHAR(31), c.name, CHAR(31), COALESCE(pd.name, ''))
+                   ORDER BY pc.category_id SEPARATOR 0x1E)
+        FROM {px}product_to_category pc
+        JOIN {px}category_description c
+          ON c.category_id = pc.category_id AND c.language_id = {lang}
+        LEFT JOIN {px}category k ON k.category_id = pc.category_id
+        LEFT JOIN {px}category_description pd
+          ON pd.category_id = k.parent_id AND pd.language_id = {lang}
+        WHERE pc.product_id = p.product_id
+    ), '')                                                    AS category_pairs
 FROM {px}product p
 JOIN {px}product_to_store ps ON ps.product_id = p.product_id AND ps.store_id = 0
 LEFT JOIN {px}product_description d

@@ -240,6 +240,26 @@ deny-all `.htaccess` ships. Upgrading from M40, in full:
    search keeps serving exactly the aliases it served before. From then on edit aliases in the panel only; editing
    `pipeline/aliases.json` no longer changes the live search.
 
+<a id="upgrading-to-m53"></a>**Upgrading to M53 (production fixes: hint-only hits, warm-up cron line, category pairs).** Deploy
+M52 first. No migration, no `config.php` edit, no config key, no VPS change. Steps:
+1. **cPanel code.** Unzip the new `release.zip` (or copy the changed `server/` files: `public/admin.php`,
+   `src/Keyword.php`, `src/SearchController.php`, `src/WarmQueue.php`, `src/AdminOpsViews.php`, `src/AdminStrings.php`,
+   `src/Categories.php`, `src/AdminCategories.php`, `src/AdminIntentsViews.php`). Hint-only hits (a query word found only
+   in a product's enrichment hints) are kept from then on; the live table and bundle need nothing.
+2. **Flush the result cache** (panel: operations -> flush; it queues a warm-up). Cached answers of hint queries
+   (`کامیونی`) were computed by the old code and would be served until `redis.ttl` expires.
+3. **Category pairs (optional, at the next catalog update).** Copy the new `pipeline/db_export.py` to where it runs (the
+   cPanel server, Python 3.6) and re-export: the CSV gains a `category_pairs` column. Rebuild the cPanel bundle with the
+   new `build.py` (`release.py` or `build.py --out`, with `--enrich` as before: the enrichment cache stays valid, its key
+   uses the unchanged `category` column), upload it and reload. The "do not pair" build warning is gone, `categories.json`
+   names every category and carries each one's parent, and the panel tells apart categories that share a name. The VPS
+   vectors do not need a rebuild (category ids are unchanged); upload them only if you rebuild anyway. An old export
+   still builds as before.
+4. **Cron line.** If the operations page ever showed the old line (`php /home/.../tools/warm-cache.php`), check your cPanel
+   cron job uses the real path, `<service dir>/server/tools/warm-cache.php`; the page now prints that path.
+5. **Rollback.** Restore the previous release's files; an M53 bundle (`categories.json` with `parent`) still loads on the
+   old code, which ignores the key.
+
 <a id="upgrading-to-m52"></a>**Upgrading to M52 (category intent from the query embedding, VPS latency).** Deploy M51 first. The cPanel
 side works with the old VPS and the old vectors (no `categories` in the answer = no category intent); the new VPS works
 with the old vectors (no centroid files = `"categories": []`). Steps, in this order:
@@ -790,8 +810,11 @@ cannot run a job of several minutes, and `exec()` / `proc_open()` may be disable
 ```
 
 The first line is the automatic warm-up; the second is the nightly refresh that keeps the popular entries warm (they live
-`redis.ttl`, a day by default). The Operations page shows the exact first line (with this installation's path) when a flag has
-waited more than 3 minutes, which means the cron job is not running.
+`redis.ttl`, a day by default). The Operations page shows the first line when a flag has waited more than 3 minutes (since it
+was made or since the last run ended, whichever is later) and no run is in progress, which means the cron job is not running.
+Since M53 the path in that line is the real location of `tools/warm-cache.php` under the app base (`SEARCH_APP_BASE`, else the
+parent of `public/`), and the PHP binary is the placeholder `/path/to/php`: put the account's CLI PHP 8.1+ there. A request made
+while a run is in progress shows "waiting for the current run" instead of the warning.
 
 * **What flags a warm-up** (reason in parentheses; each also writes a `warm_requested` audit row, reason only): a successful bundle
   reload through the panel or `POST /reload` (`reload`), a rollback (`rollback`), a panel cache flush (`cache_flush`), a successful VPS

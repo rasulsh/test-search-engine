@@ -155,6 +155,14 @@ same word still matches every other field. Hints are not in the spellcheck dicti
 breakdown lists, per row, the hint phrases a query word reached (`hints`); the tester shows them. Without the column
 (a bundle from before M51) nothing changes.
 
+**Hint hits are solid (M53).** A product holding every required query word in its title, tags or hints (`facet_all`)
+is a solid keyword hit: the hybrid relevance floor keeps it whatever the cosine, like a name or a facet match. Before
+M53 a hint-only hit was weak, so its relevance without VPS support was at most `keyword_weight` (0.4), below
+`min_relevance` (0.45): a Persian hint word against an English title (`کامیونی` -> Euro Truck Simulator) was found by
+FULLTEXT and then dropped by the floor. It still ranks below title / tag matches (lower keyword score, in the structured
+band), and a blocked word or `hint_weight` 0 never reaches the hint level, so neither the match nor the exemption
+applies. A description-only mention stays weak.
+
 <a id="soft-and"></a>**Soft AND (M23).** Strict all-words returned nothing as
 soon as one word matched no field: `مدرن وارفار` for the product titled `Call of
 Duty Modern Warfare` (the transliteration `وارفار` is nowhere in the catalog).
